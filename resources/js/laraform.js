@@ -375,14 +375,100 @@
         }
     }
 
+    /**
+     * Whether a stop is a REQUIRED field with no committed value — the client half of
+     * ->required(). Groups need one checked member, multi selects one picked option,
+     * canonical widgets (date/number/yesno/search-select) a non-empty hidden value,
+     * checkboxes/toggles a checked state, everything else non-blank text. Full rule
+     * validation stays server-side; this gates only presence, at Enter speed.
+     */
+    function requiredEmpty(control) {
+        const group = control.closest('[data-lf="group"]');
+        if (group) {
+            const needs = group.hasAttribute('data-lf-required') || group.querySelector('input[required]');
+            return !!needs && !group.querySelector('input:checked');
+        }
+
+        const multi = control.closest('[data-lf="multi-select"]');
+        if (multi) {
+            const native = multi.querySelector('select');
+            return !!(native && native.required) && native.selectedOptions.length === 0;
+        }
+
+        if (!control.required) {
+            return false;
+        }
+
+        if (control.type === 'checkbox') {
+            return !control.checked;
+        }
+
+        const widget = control.closest('[data-lf="date"], [data-lf="number"], [data-lf="yesno"], [data-lf="search-select"]');
+        if (widget) {
+            const hidden = widget.querySelector('[data-lf-ref="value"]');
+            return !!hidden && hidden.value === '';
+        }
+
+        return String(control.value || '').trim() === '';
+    }
+
+    /**
+     * Refuse the move: mark the field invalid, show the client-side required message
+     * (config laraform.required_message via data-lf-required-msg), announce it, and
+     * clear everything as soon as the field gains a value.
+     */
+    function refuseRequired(form, control) {
+        const text = form.dataset.lfRequiredMsg || 'This field is required';
+
+        setInvalid(control, true);
+
+        const wrapper = control.closest('.lf-field');
+        if (wrapper && !wrapper.querySelector('.lf-error--client')) {
+            const msg = el('p', 'lf-error lf-error--client');
+            msg.setAttribute('role', 'alert');
+            msg.textContent = text;
+            wrapper.appendChild(msg);
+        }
+
+        announce(text);
+
+        const listenOn = control.closest('[data-lf="group"], [data-lf="multi-select"], [data-lf="date"], [data-lf="number"], [data-lf="yesno"], [data-lf="search-select"]') || control;
+        const clear = () => {
+            if (requiredEmpty(control)) {
+                return; // still empty — keep the message
+            }
+            setInvalid(control, false);
+            const message = wrapper && wrapper.querySelector('.lf-error--client');
+            if (message) {
+                message.remove();
+            }
+            listenOn.removeEventListener('input', clear);
+            listenOn.removeEventListener('change', clear);
+        };
+        listenOn.addEventListener('input', clear);
+        listenOn.addEventListener('change', clear);
+    }
+
     /** The flow scope a node lives in: its OPEN panel dialog, else the form. */
     function scopeOf(form, node) {
         const dialog = node.closest('dialog[data-lf-panel-host]');
         return dialog && dialog.open ? dialog : form;
     }
 
-    /** End-of-scope gesture: a panel dialog CLOSES (resume fires on close); a form submits/stays. */
+    /**
+     * End-of-scope gesture: a panel dialog CLOSES (resume fires on close); a form
+     * submits/stays. Either way an Enter-driven exit first sweeps the scope for an
+     * empty required field and lands there instead — Esc and pointer clicks remain
+     * the explicit escape hatches, and the server always re-validates.
+     */
     function endOfScope(form, scope) {
+        const offender = focusStops(scope).find((stop) => requiredEmpty(stop));
+        if (offender) {
+            focusStop(offender);
+            refuseRequired(form, offender);
+            return;
+        }
+
         if (scope !== form) {
             if (scope.open) {
                 scope.close('done');
@@ -496,6 +582,13 @@
             }
 
             const direction = event.shiftKey ? -1 : 1;
+
+            // Required gate: a forward Enter refuses to LEAVE an empty required field
+            // (Shift+Enter back stays free — going back to fix things is never blocked).
+            if (direction === 1 && requiredEmpty(target)) {
+                refuseRequired(form, target);
+                return;
+            }
 
             // A FORWARD commit on a panel field (at form scope — nested panels are not
             // supported) hands off to the host instead of moving.
@@ -772,6 +865,7 @@
             input.value = yes ? 'Y' : 'N';
             hidden.value = yes ? '1' : '0';
             setInvalid(input, false);
+            hidden.dispatchEvent(new Event('change', { bubbles: true }));
         };
 
         const onBeforeInput = (event) => {
@@ -1553,7 +1647,7 @@
 
     // Public API — merged, never replaced, so pre-seeded consumer state survives.
     window.LaraForm = Object.assign(window.LaraForm || {}, {
-        version: '0.1.0',
+        version: '0.2.0',
         init: initIn,
         parseDate: parseFreeform,
         formatNumber: (value, scale, style) => groupNumber(parseFixed(value, scale), style || 'plain'),
@@ -1564,5 +1658,5 @@
     } else {
         boot();
     }
-    // LaraForm v0.1.0 — end of bundle.
+    // LaraForm v0.2.0 — end of bundle.
 })();

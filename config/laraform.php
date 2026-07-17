@@ -60,6 +60,15 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Client-side required message
+    |--------------------------------------------------------------------------
+    | Shown when a forward Enter tries to leave an empty ->required() field
+    | (presence gating only — full rule validation stays server-side).
+    */
+    'required_message' => 'This field is required',
+
+    /*
+    |--------------------------------------------------------------------------
     | Dates
     |--------------------------------------------------------------------------
     | display        — default display pattern typed text snaps to after a

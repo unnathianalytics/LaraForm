@@ -165,6 +165,14 @@ Errors render under each field automatically (`$errors` + `old()` round-trip, wi
 `aria-invalid`/`aria-describedby` wiring). Forms render `novalidate` — the server is the
 authority; browser popups fight data-entry flow.
 
+One check DOES run client-side, at Enter speed: **required gating**. A forward Enter
+refuses to leave an empty `->required()` field (message under the field, cleared as soon
+as it gains a value; text via `laraform.required_message`), and an Enter-driven submit
+or panel-close first sweeps its scope and lands on the first empty required field.
+Groups need one checked member, multi selects one pick, canonical fields a committed
+value. Shift+Enter back, Tab, Esc and pointer clicks are never blocked — and the server
+still re-validates everything.
+
 ## Panels (auto-opening modals)
 
 The laragrid `Column::opensPanel()` contract at form scope, in two modes.

@@ -8,6 +8,7 @@
     data-lf-form
     data-lf-enter="{{ $form->enterAdvanceEnabled() ? '1' : '0' }}"
     data-lf-enter-last="{{ $form->enterOnLastBehaviour() }}"
+    data-lf-required-msg="{{ config('laraform.required_message', 'This field is required') }}"
     novalidate
     {!! $form->extraAttributes() !!}
 >

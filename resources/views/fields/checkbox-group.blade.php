@@ -10,6 +10,7 @@
     class="lf-field lf-fieldset {{ $field->getWrapperClass() }} {{ config('laraform.classes.field') }}{{ $error ? ' lf-field--invalid' : '' }}"
     data-lf-field="checkbox-group"
     data-lf="group"
+    @if ($field->isRequired()) data-lf-required @endif
     @if ($describedBy !== '') aria-describedby="{{ $describedBy }}" @endif
 >
     @if ($field->getLabel() !== null)
