@@ -29,6 +29,12 @@ final class ToggleField extends Field
         return in_array(strtolower(trim((string) $value)), ['1', 'true', 'on', 'yes', 'y'], true);
     }
 
+    /** Always posted ('1'/'0'); ->required() means "must be on" — Laravel's accepted. */
+    public function getRules(): array
+    {
+        return [...($this->required ? ['accepted'] : ['in:0,1']), ...$this->rules];
+    }
+
     public function viewName(): string
     {
         return 'toggle';

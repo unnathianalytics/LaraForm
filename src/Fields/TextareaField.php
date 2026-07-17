@@ -29,6 +29,11 @@ final class TextareaField extends Field
         return $this->rows;
     }
 
+    protected function implicitRules(): array
+    {
+        return ['string'];
+    }
+
     public function viewName(): string
     {
         return 'textarea';

@@ -27,6 +27,11 @@ trait FormatsNumbers
     /** Display-only prefix rendered inside the field (₹, $, %...). Never posted. */
     protected string $prefix = '';
 
+    /** Inclusive numeric bounds — enforced client-side at Enter AND as min:/max: rules. */
+    protected int|float|null $min = null;
+
+    protected int|float|null $max = null;
+
     public function grouping(string $style): static
     {
         $this->grouping = $style === 'indian' ? 'indian' : 'plain';
@@ -53,6 +58,46 @@ trait FormatsNumbers
         $this->prefix = $prefix;
 
         return $this;
+    }
+
+    /** Inclusive minimum value (client gate at Enter + a min: rule server-side). */
+    public function min(int|float $min): static
+    {
+        $this->min = $min;
+
+        return $this;
+    }
+
+    /** Inclusive maximum value (client gate at Enter + a max: rule server-side). */
+    public function max(int|float $max): static
+    {
+        $this->max = $max;
+
+        return $this;
+    }
+
+    public function getMin(): int|float|null
+    {
+        return $this->min;
+    }
+
+    public function getMax(): int|float|null
+    {
+        return $this->max;
+    }
+
+    /** The shared numeric rule set: the base kind + declared bounds. @return list<string> */
+    protected function numericRules(string $kind): array
+    {
+        $rules = [$kind];
+        if ($this->min !== null) {
+            $rules[] = 'min:'.$this->min;
+        }
+        if ($this->max !== null) {
+            $rules[] = 'max:'.$this->max;
+        }
+
+        return $rules;
     }
 
     public function getGrouping(): string

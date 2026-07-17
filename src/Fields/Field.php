@@ -57,6 +57,15 @@ abstract class Field implements Htmlable
     protected string $controlClass = '';
 
     /**
+     * Explicit Laravel validation rules for this field — merged after the field's
+     * implicit type rules into Form::rules(). Accepts a pipe string or an array
+     * (Rule objects welcome).
+     *
+     * @var list<mixed>
+     */
+    protected array $rules = [];
+
+    /**
      * The panel a forward Enter commit on this field hands off to, or null when the commit
      * advances normally: a NAME (host-owned modal — the host listens for the bubbling
      * `lf:panel` event `{panel, name, resume}` and resumes via `detail.resume()` /
@@ -182,6 +191,20 @@ abstract class Field implements Htmlable
     public function controlClass(string $class): static
     {
         $this->controlClass = trim($this->controlClass.' '.$class);
+
+        return $this;
+    }
+
+    /**
+     * Laravel validation rules for this field: ->rules('min:3|max:50') or
+     * ->rules(['min:3', Rule::exists(...)]). Merged with the implicit type rules
+     * (numeric, date_format, in:options, ...) by Form::rules()/validate().
+     *
+     * @param  string|array<int, mixed>  $rules
+     */
+    public function rules(string|array $rules): static
+    {
+        $this->rules = array_merge($this->rules, is_string($rules) ? explode('|', $rules) : array_values($rules));
 
         return $this;
     }
@@ -314,6 +337,45 @@ abstract class Field implements Htmlable
         }
 
         return new HtmlString($html);
+    }
+
+    /**
+     * The full rule list for this field: presence (required/nullable, unless declared
+     * explicitly) + the type's implicit rules + the explicit ->rules().
+     *
+     * @return list<mixed>
+     */
+    public function getRules(): array
+    {
+        return [...$this->presenceRules(), ...$this->implicitRules(), ...$this->rules];
+    }
+
+    /**
+     * name => rules entries this field contributes to Form::rules(). Array-posting
+     * fields (multi select, checkbox group) override to add their `name.*` member rule.
+     *
+     * @return array<string, list<mixed>>
+     */
+    public function ruleEntries(): array
+    {
+        return [$this->stateKey() => $this->getRules()];
+    }
+
+    /** required/nullable — skipped when the author declared either explicitly. @return list<string> */
+    protected function presenceRules(): array
+    {
+        $explicit = array_filter($this->rules, 'is_string');
+        if (in_array('required', $explicit, true) || in_array('nullable', $explicit, true)) {
+            return [];
+        }
+
+        return [$this->required ? 'required' : 'nullable'];
+    }
+
+    /** The type's own rules (numeric, date_format:..., in:options, ...). @return list<mixed> */
+    protected function implicitRules(): array
+    {
+        return [];
     }
 
     /** Extra data for this field's blade view. @return array<string, mixed> */

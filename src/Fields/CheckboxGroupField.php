@@ -51,6 +51,21 @@ final class CheckboxGroupField extends Field
         return array_map('strval', is_array($value) ? array_values($value) : [$value]);
     }
 
+    protected function implicitRules(): array
+    {
+        return ['array'];
+    }
+
+    public function ruleEntries(): array
+    {
+        $entries = parent::ruleEntries();
+        if ($this->options !== []) {
+            $entries[$this->stateKey().'.*'] = [\Illuminate\Validation\Rule::in($this->optionValues())];
+        }
+
+        return $entries;
+    }
+
     public function viewName(): string
     {
         return 'checkbox-group';

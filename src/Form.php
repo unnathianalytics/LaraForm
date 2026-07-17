@@ -181,6 +181,69 @@ class Form implements Htmlable
         return array_values($panels);
     }
 
+    /**
+     * The aggregated Laravel validation rules for the whole form: every field's
+     * presence + implicit type rules + explicit ->rules(), INCLUDING fields inside
+     * attached panels (they post with the form) and array-member entries
+     * (tags.* => in:...). Feed straight to $request->validate(), or merge app rules
+     * on top before validating.
+     *
+     * @return array<string, list<mixed>>
+     */
+    public function rules(): array
+    {
+        $rules = [];
+
+        foreach ($this->allFields() as $field) {
+            foreach ($field->ruleEntries() as $key => $entry) {
+                $rules[$key] = isset($rules[$key]) ? array_merge($rules[$key], $entry) : $entry;
+            }
+        }
+
+        return $rules;
+    }
+
+    /**
+     * Validate the request against rules(), with optional app-specific additions:
+     * $data = $form->validate($request, ['city' => [Rule::in($cities)]]).
+     *
+     * @param  array<string, list<mixed>>  $extra  appended per key after the field rules
+     * @return array<string, mixed>  the validated data
+     */
+    public function validate(\Illuminate\Http\Request $request, array $extra = []): array
+    {
+        $rules = $this->rules();
+
+        foreach ($extra as $key => $entry) {
+            $rules[$key] = isset($rules[$key])
+                ? array_merge($rules[$key], array_values((array) $entry))
+                : array_values((array) $entry);
+        }
+
+        return $request->validate($rules);
+    }
+
+    /**
+     * Every field that posts with this form: the declared ones plus Field slots
+     * inside attached panels.
+     *
+     * @return list<Field>
+     */
+    protected function allFields(): array
+    {
+        $all = $this->fields;
+
+        foreach ($this->panels() as $panel) {
+            foreach ($panel->getSlots() as $slot) {
+                if (($slot['content'] ?? null) instanceof Field) {
+                    $all[] = $slot['content'];
+                }
+            }
+        }
+
+        return $all;
+    }
+
     /** The free extra attributes as a rendered, escaped HTML string. */
     public function extraAttributes(): \Illuminate\Support\HtmlString
     {

@@ -60,12 +60,22 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Client-side required message
+    | Client-side messages
     |--------------------------------------------------------------------------
-    | Shown when a forward Enter tries to leave an empty ->required() field
-    | (presence gating only — full rule validation stays server-side).
+    | Shown when a forward Enter is refused: an empty ->required() field, a
+    | number outside ->min()/->max(), text shorter than ->minLength(), or a
+    | malformed email. :min/:max placeholders are substituted. Everything
+    | else — and everything again — is validated server-side via
+    | Form::rules()/validate().
     */
-    'required_message' => 'This field is required',
+    'messages' => [
+        'required' => 'This field is required',
+        'min' => 'Must be at least :min',
+        'max' => 'Must be at most :max',
+        'between' => 'Must be between :min and :max',
+        'min_length' => 'Must be at least :min characters',
+        'email' => 'Enter a valid email address',
+    ],
 
     /*
     |--------------------------------------------------------------------------

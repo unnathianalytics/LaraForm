@@ -25,6 +25,11 @@ final class IntegerField extends Field
         return 0;
     }
 
+    protected function implicitRules(): array
+    {
+        return $this->numericRules('integer');
+    }
+
     public function viewName(): string
     {
         return 'number';

@@ -35,6 +35,11 @@ final class RadioField extends Field
         return $this->inline;
     }
 
+    protected function implicitRules(): array
+    {
+        return $this->options === [] ? [] : [\Illuminate\Validation\Rule::in($this->optionValues())];
+    }
+
     public function viewName(): string
     {
         return 'radio';

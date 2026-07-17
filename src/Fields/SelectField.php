@@ -22,6 +22,11 @@ final class SelectField extends Field
 {
     use HasOptions;
 
+    protected function implicitRules(): array
+    {
+        return $this->options === [] ? [] : [\Illuminate\Validation\Rule::in($this->optionValues())];
+    }
+
     public function viewName(): string
     {
         return 'select';

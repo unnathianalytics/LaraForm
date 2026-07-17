@@ -151,13 +151,27 @@ Per-field hooks: `->class('col-span-2')` (wrapper) and `->controlClass('text-rig
 
 ## Validation
 
-LaraForm posts CANONICAL values (hidden inputs), so validation stays boring:
+Rules live ON the field — one source of truth for the server AND the Enter-speed client
+checks:
 
 ```php
-$request->validate([
-    'invoice_date' => ['required', 'date_format:Y-m-d'],
-    'amount'       => ['required', 'numeric', 'min:0'],
-    'tags'         => ['array'],
+TextField::make('shortcode')->minLength(2)->maxLength(8),
+MoneyField::make('room_rate')->required()->min(10)->max(99),
+TextField::make('email')->email(),
+DateField::make('opened_on'),                 // implicit date_format:Y-m-d
+SelectField::make('type')->options($types),   // implicit in:options
+TextField::make('slug')->rules('alpha_dash|unique:resorts'),   // any Laravel rule
+```
+
+Every field contributes implicit type rules (string, numeric/integer + min/max,
+date_format, in:options, array + `name.*` members, in:0,1; a required checkbox/toggle
+becomes `accepted`) plus presence (`required`/`nullable`) and whatever `->rules()` adds.
+`Form::rules()` aggregates the lot — panel fields included, since they post with the
+form — and `Form::validate()` runs it:
+
+```php
+$data = $form->validate($request, [
+    'city' => [Rule::in($cities)],    // app-specific extras, appended per key
 ]);
 ```
 
@@ -165,13 +179,14 @@ Errors render under each field automatically (`$errors` + `old()` round-trip, wi
 `aria-invalid`/`aria-describedby` wiring). Forms render `novalidate` — the server is the
 authority; browser popups fight data-entry flow.
 
-One check DOES run client-side, at Enter speed: **required gating**. A forward Enter
-refuses to leave an empty `->required()` field (message under the field, cleared as soon
-as it gains a value; text via `laraform.required_message`), and an Enter-driven submit
-or panel-close first sweeps its scope and lands on the first empty required field.
-Groups need one checked member, multi selects one pick, canonical fields a committed
-value. Shift+Enter back, Tab, Esc and pointer clicks are never blocked — and the server
-still re-validates everything.
+**Client checks at Enter speed.** A forward Enter refuses to leave a field that is
+empty-but-required, outside its `->min()`/`->max()` bounds, shorter than
+`->minLength()`, or a malformed email — message under the field (templates in
+`laraform.messages`, `:min`/`:max` substituted), cleared as soon as the value is fixed.
+An Enter-driven submit or panel-close sweeps its scope first and lands on the first
+offender. Groups need one checked member, multi selects one pick, canonical fields a
+committed value. Shift+Enter back, Tab, Esc and pointer clicks are never blocked — and
+the server re-validates everything anyway.
 
 ## Panels (auto-opening modals)
 

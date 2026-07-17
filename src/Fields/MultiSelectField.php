@@ -52,6 +52,26 @@ final class MultiSelectField extends Field
         return array_map('strval', is_array($value) ? array_values($value) : [$value]);
     }
 
+    protected function implicitRules(): array
+    {
+        $rules = ['array'];
+        if ($this->max !== null) {
+            $rules[] = 'max:'.$this->max;
+        }
+
+        return $rules;
+    }
+
+    public function ruleEntries(): array
+    {
+        $entries = parent::ruleEntries();
+        if ($this->options !== []) {
+            $entries[$this->stateKey().'.*'] = [\Illuminate\Validation\Rule::in($this->optionValues())];
+        }
+
+        return $entries;
+    }
+
     public function viewName(): string
     {
         return 'multi-select';

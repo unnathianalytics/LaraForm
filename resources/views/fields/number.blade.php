@@ -15,6 +15,8 @@
         data-lf-scale="{{ $field->scale() }}"
         data-lf-grouping="{{ $field->getGrouping() }}"
         data-lf-negative="{{ $field->allowsNegative() ? '1' : '0' }}"
+        @if ($field->getMin() !== null) data-lf-min="{{ $field->getMin() }}" @endif
+        @if ($field->getMax() !== null) data-lf-max="{{ $field->getMax() }}" @endif
     >
         <input type="hidden" name="{{ $field->name }}" value="{{ $field->rawValue() }}" data-lf-ref="value">
         @if ($field->getPrefix() !== '')

@@ -16,6 +16,7 @@
         data-lf="text"
         @if ($field->getTransform()) data-lf-transform="{{ $field->getTransform() }}" @endif
         @if ($field->getMaxlength() !== null) maxlength="{{ $field->getMaxlength() }}" @endif
+        @if ($field->getMinlength() !== null) minlength="{{ $field->getMinlength() }}" @endif
         @if ($field->getPlaceholder() !== null) placeholder="{{ $field->getPlaceholder() }}" @endif
         @if ($field->isRequired()) required @endif
         @if ($field->isDisabled()) disabled @endif

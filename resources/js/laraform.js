@@ -412,41 +412,118 @@
         return String(control.value || '').trim() === '';
     }
 
-    /**
-     * Refuse the move: mark the field invalid, show the client-side required message
-     * (config laraform.required_message via data-lf-required-msg), announce it, and
-     * clear everything as soon as the field gains a value.
-     */
-    function refuseRequired(form, control) {
-        const text = form.dataset.lfRequiredMsg || 'This field is required';
+    /** Client-message defaults — overridden per key by config laraform.messages. */
+    const DEFAULT_MESSAGES = {
+        required: 'This field is required',
+        min: 'Must be at least :min',
+        max: 'Must be at most :max',
+        between: 'Must be between :min and :max',
+        min_length: 'Must be at least :min characters',
+        email: 'Enter a valid email address',
+    };
 
+    /** The form's message map (data-lf-messages JSON over the defaults). */
+    function formMessages(form) {
+        let custom = {};
+        try {
+            custom = JSON.parse(form.dataset.lfMessages || '{}') || {};
+        } catch (e) {
+            custom = {};
+        }
+        return Object.assign({}, DEFAULT_MESSAGES, custom);
+    }
+
+    /** Substitute :placeholders in a message template. */
+    function formatMessage(template, values) {
+        return String(template).replace(/:(\w+)/g, (all, key) => (key in values ? String(values[key]) : all));
+    }
+
+    /**
+     * Refuse the move: mark the field invalid, show a client-side message under it,
+     * announce it, and clear everything as soon as the field's value changes to
+     * something acceptable.
+     */
+    function flagField(form, control, text, recheck) {
         setInvalid(control, true);
 
         const wrapper = control.closest('.lf-field');
-        if (wrapper && !wrapper.querySelector('.lf-error--client')) {
-            const msg = el('p', 'lf-error lf-error--client');
-            msg.setAttribute('role', 'alert');
-            msg.textContent = text;
-            wrapper.appendChild(msg);
+        let message = wrapper && wrapper.querySelector('.lf-error--client');
+        if (wrapper && !message) {
+            message = el('p', 'lf-error lf-error--client');
+            message.setAttribute('role', 'alert');
+            wrapper.appendChild(message);
+        }
+        if (message) {
+            message.textContent = text;
         }
 
         announce(text);
 
         const listenOn = control.closest('[data-lf="group"], [data-lf="multi-select"], [data-lf="date"], [data-lf="number"], [data-lf="yesno"], [data-lf="search-select"]') || control;
         const clear = () => {
-            if (requiredEmpty(control)) {
-                return; // still empty — keep the message
+            if (recheck && recheck()) {
+                return; // still failing — keep the message
             }
             setInvalid(control, false);
-            const message = wrapper && wrapper.querySelector('.lf-error--client');
-            if (message) {
-                message.remove();
+            const current = wrapper && wrapper.querySelector('.lf-error--client');
+            if (current) {
+                current.remove();
             }
             listenOn.removeEventListener('input', clear);
             listenOn.removeEventListener('change', clear);
         };
         listenOn.addEventListener('input', clear);
         listenOn.addEventListener('change', clear);
+    }
+
+    function refuseRequired(form, control) {
+        flagField(form, control, formMessages(form).required, () => requiredEmpty(control));
+    }
+
+    /**
+     * The Enter-speed rule checks beyond presence: ->min()/->max() numeric bounds
+     * (read from the number widget's resolved hidden value), ->minLength(), and email
+     * shape. Returns the message to show, or null when the field passes. Everything
+     * richer stays server-side via Form::rules().
+     */
+    function ruleViolation(form, control) {
+        const messages = formMessages(form);
+
+        const num = control.closest('[data-lf="number"]');
+        if (num) {
+            const hidden = num.querySelector('[data-lf-ref="value"]');
+            if (!hidden || hidden.value === '') {
+                return null;
+            }
+            const value = Number(hidden.value);
+            const min = num.dataset.lfMin === undefined ? null : Number(num.dataset.lfMin);
+            const max = num.dataset.lfMax === undefined ? null : Number(num.dataset.lfMax);
+            if (min !== null && max !== null && (value < min || value > max)) {
+                return formatMessage(messages.between, { min, max });
+            }
+            if (min !== null && value < min) {
+                return formatMessage(messages.min, { min });
+            }
+            if (max !== null && value > max) {
+                return formatMessage(messages.max, { max });
+            }
+            return null;
+        }
+
+        const value = String(control.value || '').trim();
+        if (value === '') {
+            return null;
+        }
+
+        if (typeof control.minLength === 'number' && control.minLength > 0 && value.length < control.minLength) {
+            return formatMessage(messages.min_length, { min: control.minLength });
+        }
+
+        if (control.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+            return messages.email;
+        }
+
+        return null;
     }
 
     /** The flow scope a node lives in: its OPEN panel dialog, else the form. */
@@ -462,11 +539,18 @@
      * the explicit escape hatches, and the server always re-validates.
      */
     function endOfScope(form, scope) {
-        const offender = focusStops(scope).find((stop) => requiredEmpty(stop));
-        if (offender) {
-            focusStop(offender);
-            refuseRequired(form, offender);
-            return;
+        for (const stop of focusStops(scope)) {
+            if (requiredEmpty(stop)) {
+                focusStop(stop);
+                refuseRequired(form, stop);
+                return;
+            }
+            const violation = ruleViolation(form, stop);
+            if (violation) {
+                focusStop(stop);
+                flagField(form, stop, violation, () => ruleViolation(form, stop));
+                return;
+            }
         }
 
         if (scope !== form) {
@@ -587,6 +671,14 @@
             // (Shift+Enter back stays free — going back to fix things is never blocked).
             if (direction === 1 && requiredEmpty(target)) {
                 refuseRequired(form, target);
+                return;
+            }
+
+            // Rule gate: min/max bounds, minLength, email shape — the cheap checks,
+            // at Enter speed. The server re-validates everything via Form::rules().
+            const violation = direction === 1 ? ruleViolation(form, target) : null;
+            if (violation) {
+                flagField(form, target, violation, () => ruleViolation(form, target));
                 return;
             }
 
@@ -1647,7 +1739,7 @@
 
     // Public API — merged, never replaced, so pre-seeded consumer state survives.
     window.LaraForm = Object.assign(window.LaraForm || {}, {
-        version: '0.2.0',
+        version: '0.3.0',
         init: initIn,
         parseDate: parseFreeform,
         formatNumber: (value, scale, style) => groupNumber(parseFixed(value, scale), style || 'plain'),
@@ -1658,5 +1750,5 @@
     } else {
         boot();
     }
-    // LaraForm v0.2.0 — end of bundle.
+    // LaraForm v0.3.0 — end of bundle.
 })();

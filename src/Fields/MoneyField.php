@@ -38,6 +38,11 @@ final class MoneyField extends Field
         return $this->decimals ?? (int) (config('laraform.number.decimals') ?? 2);
     }
 
+    protected function implicitRules(): array
+    {
+        return $this->numericRules('numeric');
+    }
+
     public function viewName(): string
     {
         return 'number';

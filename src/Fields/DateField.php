@@ -105,6 +105,11 @@ final class DateField extends Field
         return 'date_format:'.$this->getValueFormat();
     }
 
+    protected function implicitRules(): array
+    {
+        return [$this->rule()];
+    }
+
     /** The canonical value for the hidden input (old() round-trip or default, normalised to string). */
     public function canonicalValue(): string
     {

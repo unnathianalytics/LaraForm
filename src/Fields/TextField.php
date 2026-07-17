@@ -21,6 +21,8 @@ final class TextField extends Field
 
     protected ?int $maxlength = null;
 
+    protected ?int $minlength = null;
+
     /** 'upper' | 'lower' | null — live client-side case transform. */
     protected ?string $transform = null;
 
@@ -42,9 +44,21 @@ final class TextField extends Field
         return $this->type('password');
     }
 
+    /**
+     * Maximum character length — the maxlength attribute + a max: rule. PHP method
+     * names are case-insensitive, so ->maxLength(8) dispatches here too.
+     */
     public function maxlength(int $maxlength): static
     {
         $this->maxlength = $maxlength;
+
+        return $this;
+    }
+
+    /** Minimum character length — gated client-side at Enter + a min: rule. */
+    public function minLength(int $length): static
+    {
+        $this->minlength = max(0, $length);
 
         return $this;
     }
@@ -75,9 +89,30 @@ final class TextField extends Field
         return $this->maxlength;
     }
 
+    public function getMinlength(): ?int
+    {
+        return $this->minlength;
+    }
+
     public function getTransform(): ?string
     {
         return $this->transform;
+    }
+
+    protected function implicitRules(): array
+    {
+        $rules = ['string'];
+        if ($this->type === 'email') {
+            $rules[] = 'email';
+        }
+        if ($this->minlength !== null) {
+            $rules[] = 'min:'.$this->minlength;
+        }
+        if ($this->maxlength !== null) {
+            $rules[] = 'max:'.$this->maxlength;
+        }
+
+        return $rules;
     }
 
     public function viewName(): string

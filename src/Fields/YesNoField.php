@@ -56,6 +56,11 @@ final class YesNoField extends Field
         return $yes === null ? '' : ($yes ? '1' : '0');
     }
 
+    protected function implicitRules(): array
+    {
+        return ['in:0,1'];
+    }
+
     public function viewName(): string
     {
         return 'yesno';
