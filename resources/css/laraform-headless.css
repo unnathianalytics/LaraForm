@@ -1,0 +1,118 @@
+/**
+ * LaraForm — headless (structural-only) stylesheet.
+ *
+ * Everything a widget NEEDS to function — popup positioning, screen-reader utilities,
+ * hidden native controls, chip layout — and nothing it doesn't. No colors, borders,
+ * spacing or typography: bring your own utilities (Tailwind etc.) through
+ * config('laraform.classes'). Select this file with config('laraform.theme') = 'headless'.
+ */
+
+.lf-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.lf-hidden-native {
+    display: none !important;
+}
+
+.lf-combo,
+.lf-multi,
+.lf-date,
+.lf-number {
+    position: relative;
+}
+
+.lf-popup {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 50;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: min(18rem, 40vh);
+    overflow-y: auto;
+}
+
+.lf-popup[hidden] {
+    display: none;
+}
+
+.lf-option {
+    cursor: pointer;
+}
+
+.lf-option--empty {
+    cursor: default;
+}
+
+.lf-number-prefix {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+}
+
+.lf-multi-box {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    cursor: text;
+}
+
+.lf-chip {
+    display: inline-flex;
+    align-items: center;
+}
+
+.lf-multi-input {
+    flex: 1 1 6rem;
+    min-width: 6rem;
+    border: 0;
+    padding: 0;
+}
+
+.lf-fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+}
+
+.lf-group {
+    display: flex;
+    flex-direction: column;
+}
+
+.lf-group--inline {
+    flex-direction: row;
+    flex-wrap: wrap;
+}
+
+.lf-panel {
+    width: min(var(--lf-panel-width, 28rem), 95vw);
+    max-height: 90vh;
+    padding: 0;
+}
+
+.lf-panel-head,
+.lf-panel-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.lf-panel-body {
+    max-height: 70vh;
+    overflow: auto;
+}

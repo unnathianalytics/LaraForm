@@ -1,0 +1,1568 @@
+/**
+ * LaraForm — keyboard-first form fields for Laravel. Vanilla, framework-free, no build step.
+ *
+ * What: Discovers `[data-lf]` controls, wires each to its widget (date resolve, number
+ *       format, combobox, multi-select chips, case transform), and runs the form-level
+ *       Enter-advance flow on `[data-lf-form]`. One document-level MutationObserver owns
+ *       the lifecycle: fields that ARRIVE later (a Livewire morph, a fetched modal) are
+ *       wired, fields that LEAVE are destroyed. The public API is `window.LaraForm`.
+ *
+ * Why:  The engine is deliberately framework-free so script order never matters and plain
+ *       Blade pages are first-class — the laragrid boot model. The date parser below is a
+ *       VERBATIM port of laragrid's shared/date.js: the two packages MUST resolve typed
+ *       dates identically (one fuzzy parser for the whole stack, no drift).
+ *
+ * When: Loaded deferred via @laraformScripts or the response auto-injection; boots on
+ *       DOMContentLoaded and keeps watching the DOM until unload.
+ */
+(function () {
+    'use strict';
+
+    // =====================================================================================
+    // Utilities
+    // =====================================================================================
+
+    /** Create an element with a class. */
+    function el(tag, className) {
+        const node = document.createElement(tag);
+        if (className) {
+            node.className = className;
+        }
+        return node;
+    }
+
+    /** Trailing-edge debounce. */
+    function debounce(fn, wait) {
+        let timer = null;
+        return function (...args) {
+            clearTimeout(timer);
+            timer = setTimeout(() => fn.apply(this, args), wait);
+        };
+    }
+
+    /** The one polite live region — combobox result counts, resolve announcements. */
+    let liveRegion = null;
+    function announce(text) {
+        if (!liveRegion) {
+            liveRegion = el('div', 'lf-sr-only');
+            liveRegion.setAttribute('aria-live', 'polite');
+            liveRegion.setAttribute('aria-atomic', 'true');
+            document.body.appendChild(liveRegion);
+        }
+        liveRegion.textContent = '';
+        requestAnimationFrame(() => {
+            liveRegion.textContent = text;
+        });
+    }
+
+    /**
+     * Timestamp of the last pointerdown — distinguishes keyboard focus (auto-open pickers)
+     * from pointer focus (the browser opens them natively; a second open would fight it).
+     */
+    let lastPointerDown = 0;
+    document.addEventListener('pointerdown', () => {
+        lastPointerDown = Date.now();
+    }, true);
+
+    /** Mark/unmark the wrapper invalid state (mirror of the server-rendered error state). */
+    function setInvalid(control, invalid) {
+        const wrapper = control.closest('.lf-field');
+        if (wrapper) {
+            wrapper.classList.toggle('lf-field--invalid', invalid);
+        }
+        if (invalid) {
+            control.setAttribute('aria-invalid', 'true');
+        } else {
+            control.removeAttribute('aria-invalid');
+        }
+    }
+
+    // =====================================================================================
+    // Shared date module — a port of laragrid resources/js/shared/date.js, extended with
+    // pattern-token ORDER: the display pattern ('d-m-Y', 'm/d/Y', 'Y-m-d') decides how
+    // typed tokens are read, so the operator always types what they see. Same freeform
+    // rules otherwise: any separator, compact digits, 2-digit years, FY inference.
+    // =====================================================================================
+
+    /** Days in a given 1-indexed month of a given year (handles leap Februaries). */
+    function daysInMonth(month, year) {
+        return new Date(year, month, 0).getDate();
+    }
+
+    /** Zero-pad a number to two digits. */
+    function pad2(value) {
+        return String(value).padStart(2, '0');
+    }
+
+    /**
+     * Parse arbitrary user date text into {d, m, y}, or null when unparseable.
+     * Accepts `31/12`, `31.12.26`, `31-12-2026`, `31 12`, `3112`, `311226`, `31122026`.
+     * `order` is the display pattern's token order (default ['d','m','Y']): under
+     * 'm/d/Y' the same keystrokes read month-first (`1231` = Dec 31).
+     */
+    function parseFreeform(raw, fyStartMonth, fyStartYear, order) {
+        const text = String(raw ?? '').trim();
+        if (text === '') {
+            return null;
+        }
+
+        const tokens = Array.isArray(order) && order.length === 3 ? order : ['d', 'm', 'Y'];
+        const dateTokens = tokens.filter((token) => token !== 'Y'); // d/m in typed order
+
+        const fields = {};
+
+        if (/\D/.test(text)) {
+            // Contains separators: split on runs of any non-digit, drop empties.
+            const parts = text.split(/\D+/).filter((token) => token !== '');
+            if (parts.length < 2 || parts.length > 3) {
+                return null;
+            }
+            if (parts.some((token) => !/^\d+$/.test(token))) {
+                return null;
+            }
+
+            if (parts.length === 3) {
+                for (let i = 0; i < 3; i++) {
+                    if (tokens[i] === 'Y') {
+                        fields.Y = normalizeYear(parts[i]);
+                        if (fields.Y === null) {
+                            return null;
+                        }
+                    } else {
+                        fields[tokens[i]] = Number(parts[i]);
+                    }
+                }
+            } else {
+                fields[dateTokens[0]] = Number(parts[0]);
+                fields[dateTokens[1]] = Number(parts[1]);
+            }
+        } else {
+            // Pure digits: field widths per the pattern order (Y = 4 or 2, d/m = 2).
+            if (text.length === 8 || text.length === 6) {
+                const yearWidth = text.length === 8 ? 4 : 2;
+                let cursor = 0;
+                for (const token of tokens) {
+                    const width = token === 'Y' ? yearWidth : 2;
+                    const chunk = text.slice(cursor, cursor + width);
+                    cursor += width;
+                    if (token === 'Y') {
+                        fields.Y = normalizeYear(chunk);
+                        if (fields.Y === null) {
+                            return null;
+                        }
+                    } else {
+                        fields[token] = Number(chunk);
+                    }
+                }
+            } else if (text.length === 4) {
+                // The two date tokens, year inferred.
+                fields[dateTokens[0]] = Number(text.slice(0, 2));
+                fields[dateTokens[1]] = Number(text.slice(2, 4));
+            } else {
+                // Too short/long to be an unambiguous compact date.
+                return null;
+            }
+        }
+
+        const day = fields.d;
+        const month = fields.m;
+        let year = fields.Y === undefined ? null : fields.Y;
+
+        // Infer the year from the financial year window when none was supplied.
+        if (year === null) {
+            if (!Number.isInteger(month) || month < 1 || month > 12) {
+                return null;
+            }
+            year = month >= fyStartMonth ? fyStartYear : fyStartYear + 1;
+        }
+
+        return validateParts(day, month, year);
+    }
+
+    /** Expand a raw year token to a 4-digit year (2-digit → 2000+), or null if unusable. */
+    function normalizeYear(token) {
+        if (token.length === 2) {
+            return 2000 + Number(token);
+        }
+        if (token.length === 4) {
+            return Number(token);
+        }
+        return null;
+    }
+
+    /** Validate day/month/year ranges → {d, m, y} or null. */
+    function validateParts(day, month, year) {
+        if (!Number.isInteger(day) || !Number.isInteger(month) || !Number.isInteger(year)) {
+            return null;
+        }
+        if (month < 1 || month > 12) {
+            return null;
+        }
+        if (day < 1 || day > daysInMonth(month, year)) {
+            return null;
+        }
+        return { d: day, m: month, y: year };
+    }
+
+    /** Split an ISO `Y-m-d` (or an already-`d-m-Y`) string into parts, or null. */
+    function partsFromValue(value) {
+        const text = String(value ?? '').trim();
+        if (text === '') {
+            return null;
+        }
+
+        const isoMatch = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (isoMatch) {
+            return validateParts(Number(isoMatch[3]), Number(isoMatch[2]), Number(isoMatch[1]));
+        }
+
+        const dmyMatch = text.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+        if (dmyMatch) {
+            return validateParts(Number(dmyMatch[1]), Number(dmyMatch[2]), Number(dmyMatch[3]));
+        }
+
+        return null;
+    }
+
+    /** ISO-only canonical check — the safe shortcut when the display order isn't day-first. */
+    function isoParts(value) {
+        const match = String(value ?? '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        return match ? validateParts(Number(match[3]), Number(match[2]), Number(match[1])) : null;
+    }
+
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    /** Render {d, m, y} through a display pattern (PHP date() tokens d, m, Y, M). */
+    function renderPattern(parts, pattern) {
+        return String(pattern).replace(/[dmMY]/g, (token) => {
+            switch (token) {
+                case 'd':
+                    return pad2(parts.d);
+                case 'm':
+                    return pad2(parts.m);
+                case 'M':
+                    return MONTHS[parts.m - 1] || '';
+                case 'Y':
+                    return String(parts.y).padStart(4, '0');
+                default:
+                    return token;
+            }
+        });
+    }
+
+    /** Render {d, m, y} to the canonical posted value — ISO or d-m-Y, else the pattern. */
+    function formatCanonical(parts, valueFormat) {
+        if (valueFormat === 'd-m-Y') {
+            return pad2(parts.d) + '-' + pad2(parts.m) + '-' + String(parts.y).padStart(4, '0');
+        }
+        if (valueFormat === 'Y-m-d') {
+            return String(parts.y).padStart(4, '0') + '-' + pad2(parts.m) + '-' + pad2(parts.d);
+        }
+        return renderPattern(parts, valueFormat);
+    }
+
+    // =====================================================================================
+    // Shared number module — mirrors laragrid's parse.js grouping-strip + half-up rounding
+    // and the PHP FormatsNumbers concern ('plain' 1,234,567 / 'indian' 12,34,567).
+    // =====================================================================================
+
+    /** Strip grouping commas and spaces from a numeric string. */
+    function stripGrouping(raw) {
+        return String(raw == null ? '' : raw).replace(/[,\s]/g, '');
+    }
+
+    /** Round half-up at `scale` decimals (mirrors PHP round(..., HALF_UP)). */
+    function roundHalfUp(value, scale) {
+        if (!Number.isFinite(value)) {
+            return 0;
+        }
+        const factor = Math.pow(10, scale);
+        const shifted = value * factor;
+        const rounded = Math.sign(shifted) * Math.round(Math.abs(shifted) + 1e-9);
+        return rounded / factor;
+    }
+
+    /** Parse to a fixed-scale decimal STRING (half-up at scale). Blank/invalid → ''/0. */
+    function parseFixed(raw, scale) {
+        const normalised = stripGrouping(raw);
+        if (normalised === '') {
+            return '';
+        }
+        const number = Number.isNaN(Number(normalised)) ? 0 : Number(normalised);
+        return roundHalfUp(number, scale).toFixed(scale);
+    }
+
+    /** Group a fixed-scale plain string: 'plain' 1,234,567 or 'indian' 12,34,567. */
+    function groupNumber(fixed, style) {
+        if (fixed === '') {
+            return '';
+        }
+        const negative = fixed.startsWith('-');
+        const abs = negative ? fixed.slice(1) : fixed;
+        const dot = abs.indexOf('.');
+        let int = dot === -1 ? abs : abs.slice(0, dot);
+        const frac = dot === -1 ? '' : abs.slice(dot + 1);
+
+        if (style === 'indian') {
+            if (int.length > 3) {
+                const head = int.slice(0, -3);
+                const tail = int.slice(-3);
+                int = head.replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + tail;
+            }
+        } else {
+            int = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        }
+
+        return (negative ? '-' : '') + int + (frac !== '' ? '.' + frac : '');
+    }
+
+    // =====================================================================================
+    // Enter-advance flow — the serpentine data-entry keymap at FORM scope.
+    //
+    // Enter commits the current field and moves to the next (Shift+Enter back; Ctrl+Enter
+    // inside a textarea). Before moving, an `lf:commit` cancelable event fires on the
+    // control — a widget that refuses (unparseable date) preventDefault()s it and focus
+    // STAYS: forced-entry discipline. On the last field Enter submits or stays per
+    // data-lf-enter-last.
+    // =====================================================================================
+
+    /**
+     * The focusable form controls of a SCOPE (the form, or one open panel dialog), in
+     * DOM order, radio/checkbox groups collapsed. Grid internals ([data-lgrid]) are
+     * never stops — a datagrid owns its own keyboard world and hands back via
+     * lgrid:complete — and panel-dialog fields belong to the DIALOG scope only.
+     */
+    function focusStops(scope) {
+        const selector = 'input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled])';
+        const isDialogScope = !!scope.matches && scope.matches('dialog[data-lf-panel-host]');
+        const controls = Array.from(scope.querySelectorAll(selector)).filter((node) => {
+            if (node.closest('[hidden]') || node.classList.contains('lf-hidden-native')) {
+                return false;
+            }
+            if (node.closest('[data-lgrid]')) {
+                return false; // the grid is not a stop (laragrid keyboard guard)
+            }
+            if (!isDialogScope && node.closest('dialog[data-lf-panel-host]')) {
+                return false; // panel fields are the dialog scope's stops, never the form's
+            }
+            // A radio/checkbox GROUP is one stop: keep only the first control per group wrapper.
+            const group = node.closest('[data-lf="group"]');
+            if (group) {
+                const first = group.querySelector(selector);
+                return first === node;
+            }
+            return true;
+        });
+        return controls;
+    }
+
+    /** The stop index for a control (maps any group member to its group's stop). */
+    function stopIndexOf(stops, control) {
+        const group = control.closest('[data-lf="group"]');
+        return stops.findIndex((stop) => (group ? group.contains(stop) : stop === control));
+    }
+
+    /** Focus a stop: a group focuses its checked member (else first); text boxes select-all. */
+    function focusStop(stop) {
+        const group = stop.closest('[data-lf="group"]');
+        let target = stop;
+        if (group) {
+            target = group.querySelector('input:checked:not([disabled])') || stop;
+        }
+        target.focus();
+        if (typeof target.select === 'function' && /^(text|search|tel|url|email|password)$/.test(target.type || '')) {
+            target.select();
+        }
+    }
+
+    /** The flow scope a node lives in: its OPEN panel dialog, else the form. */
+    function scopeOf(form, node) {
+        const dialog = node.closest('dialog[data-lf-panel-host]');
+        return dialog && dialog.open ? dialog : form;
+    }
+
+    /** End-of-scope gesture: a panel dialog CLOSES (resume fires on close); a form submits/stays. */
+    function endOfScope(form, scope) {
+        if (scope !== form) {
+            if (scope.open) {
+                scope.close('done');
+            }
+            return;
+        }
+        if (form.dataset.lfEnterLast === 'submit') {
+            if (typeof form.requestSubmit === 'function') {
+                form.requestSubmit();
+            } else {
+                form.submit();
+            }
+        }
+        // 'stay'
+    }
+
+    /** Move focus from `control` by `direction` stops within its scope (recomputed live). */
+    function advanceFrom(form, control, direction) {
+        const scope = scopeOf(form, control);
+        const stops = focusStops(scope);
+        const index = stopIndexOf(stops, control);
+        if (index === -1) {
+            return;
+        }
+
+        const nextIndex = index + direction;
+
+        if (nextIndex < 0) {
+            return; // Shift+Enter on the first field: stay.
+        }
+
+        if (nextIndex >= stops.length) {
+            endOfScope(form, scope);
+            return;
+        }
+
+        focusStop(stops[nextIndex]);
+    }
+
+    /**
+     * The panel handoff (the laragrid Column::opensPanel contract at form scope): a
+     * forward Enter commit on a `data-lf-panel` field dispatches a bubbling `lf:panel`
+     * event INSTEAD of advancing. The host opens its modal and, when done, either calls
+     * `event.detail.resume()` or dispatches `lf:panel-done` (detail.panel matching, or
+     * no detail) — the deferred advance then runs, exactly once.
+     */
+    function openPanel(form, control, panelName) {
+        let done = false;
+
+        const onDone = (event) => {
+            const detail = (event && event.detail) || {};
+            if (!detail.panel || detail.panel === panelName) {
+                resume();
+            }
+        };
+
+        const resume = () => {
+            if (done) {
+                return;
+            }
+            done = true;
+            document.removeEventListener('lf:panel-done', onDone);
+            advanceFrom(form, control, 1);
+        };
+
+        document.addEventListener('lf:panel-done', onDone);
+
+        control.dispatchEvent(new CustomEvent('lf:panel', {
+            bubbles: true,
+            detail: { panel: panelName, name: control.name || '', control, resume },
+        }));
+    }
+
+    function initFlow(form) {
+        if (form.dataset.lfFlowReady === '1' || form.dataset.lfEnter !== '1') {
+            return;
+        }
+        form.dataset.lfFlowReady = '1';
+
+        form.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' || event.defaultPrevented) {
+                return;
+            }
+
+            const target = event.target;
+            if (!target || !(target instanceof HTMLElement)) {
+                return;
+            }
+
+            // Buttons and links keep their native Enter behaviour.
+            if (target.matches('button, [type=submit], [type=button], [type=reset], a')) {
+                return;
+            }
+
+            // Textareas keep Enter for newlines — Ctrl+Enter is the advance gesture.
+            if (target.matches('textarea') && !event.ctrlKey) {
+                return;
+            }
+
+            // Guard: a datagrid owns its entire keyboard world — never intercept.
+            if (target.closest('[data-lgrid]')) {
+                return;
+            }
+
+            event.preventDefault();
+
+            // The commit gate: the field's widget resolves NOW and may refuse the move.
+            const committed = target.dispatchEvent(new CustomEvent('lf:commit', { bubbles: true, cancelable: true }));
+            if (!committed) {
+                return;
+            }
+
+            const direction = event.shiftKey ? -1 : 1;
+
+            // A FORWARD commit on a panel field (at form scope — nested panels are not
+            // supported) hands off to the host instead of moving.
+            const panelHost = direction === 1 && scopeOf(form, target) === form
+                ? target.closest('[data-lf-panel]')
+                : null;
+            if (panelHost) {
+                openPanel(form, target, panelHost.getAttribute('data-lf-panel'));
+                return;
+            }
+
+            advanceFrom(form, target, direction);
+        });
+
+        // Bridge: a datagrid inside the form (or one of its panels) firing lgrid:complete
+        // (laragrid's Busy End-of-List exit — "I'm done adding lines") hands the keyboard
+        // back: focus the first stop after the grid, or run the end-of-scope gesture.
+        form.addEventListener('lgrid:complete', (event) => {
+            const origin = event.target instanceof Element ? event.target : null;
+            if (!origin) {
+                return;
+            }
+            const grid = origin.closest('[data-lgrid]') || origin;
+            const scope = scopeOf(form, grid);
+            const next = focusStops(scope).find(
+                (stop) => grid.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING,
+            );
+            if (next) {
+                focusStop(next);
+            } else {
+                endOfScope(form, scope);
+            }
+        });
+    }
+
+    // =====================================================================================
+    // Widget: text case transform (data-lf-transform="upper|lower") — Busy forced-case.
+    // =====================================================================================
+
+    function initText(input) {
+        const transform = input.dataset.lfTransform;
+        if (!transform) {
+            return null;
+        }
+
+        const onInput = () => {
+            const start = input.selectionStart;
+            const end = input.selectionEnd;
+            const next = transform === 'upper' ? input.value.toUpperCase() : input.value.toLowerCase();
+            if (next !== input.value) {
+                input.value = next;
+                try {
+                    input.setSelectionRange(start, end);
+                } catch (e) {
+                    /* non-text types have no selection */
+                }
+            }
+        };
+
+        input.addEventListener('input', onInput);
+        return { destroy: () => input.removeEventListener('input', onInput) };
+    }
+
+    // =====================================================================================
+    // Widget: date — freeform typing, resolve on Enter/blur, snap display, hidden canonical.
+    // =====================================================================================
+
+    function initDate(root) {
+        const input = root.querySelector('[data-lf-ref="input"]');
+        const hidden = root.querySelector('[data-lf-ref="value"]');
+        if (!input || !hidden) {
+            return null;
+        }
+
+        const display = root.dataset.lfDisplay || 'd-m-Y';
+        const valueFormat = root.dataset.lfValueFormat || 'Y-m-d';
+        const fyMonth = Number(root.dataset.lfFyMonth) || 1;
+        const fyYear = Number(root.dataset.lfFyYear) || new Date().getFullYear();
+
+        // The display pattern's token order drives typed-input parsing (m/d/Y reads
+        // month-first). Month-name (M) counts as the month slot; broken patterns fall
+        // back to day-first.
+        const orderTokens = (display.match(/[dmMY]/g) || [])
+            .map((token) => (token === 'M' ? 'm' : token))
+            .filter((token, index, all) => all.indexOf(token) === index);
+        const order = orderTokens.length === 3 ? orderTokens : ['d', 'm', 'Y'];
+
+        let dirty = false;
+
+        // Input hygiene: only digits + the accepted separators can be typed.
+        const onBeforeInput = (event) => {
+            if (event.data == null) {
+                return; // deletions/compositions
+            }
+            if (!/^[0-9/.\- ]+$/.test(event.data)) {
+                event.preventDefault();
+            }
+        };
+
+        const onInput = () => {
+            dirty = true;
+        };
+
+        /** Resolve the typed text → true when the field is committable (valid or blank). */
+        const resolve = () => {
+            const text = input.value.trim();
+
+            if (text === '') {
+                hidden.value = '';
+                setInvalid(input, false);
+                dirty = false;
+                return true;
+            }
+
+            if (!dirty && hidden.value !== '') {
+                return true; // Untouched since the last successful resolve.
+            }
+
+            // Day-first patterns may take the d-m-Y canonical shortcut; any other order
+            // only shortcuts on unambiguous ISO — everything else parses per the pattern.
+            const parts = (order[0] === 'd' ? partsFromValue(text) : isoParts(text))
+                || parseFreeform(text, fyMonth, fyYear, order);
+
+            if (!parts) {
+                hidden.value = '';
+                setInvalid(input, true);
+                return false; // Refuse the commit — forced-entry discipline.
+            }
+
+            input.value = renderPattern(parts, display);
+            hidden.value = formatCanonical(parts, valueFormat);
+            setInvalid(input, false);
+            dirty = false;
+            return true;
+        };
+
+        const onCommit = (event) => {
+            if (!resolve()) {
+                event.preventDefault();
+                announce('Invalid date');
+            }
+        };
+
+        const onBlur = () => {
+            resolve();
+        };
+
+        const onFocus = () => {
+            requestAnimationFrame(() => {
+                if (document.activeElement === input) {
+                    input.select();
+                }
+            });
+        };
+
+        input.addEventListener('beforeinput', onBeforeInput);
+        input.addEventListener('input', onInput);
+        input.addEventListener('lf:commit', onCommit);
+        input.addEventListener('blur', onBlur);
+        input.addEventListener('focus', onFocus);
+
+        return {
+            destroy() {
+                input.removeEventListener('beforeinput', onBeforeInput);
+                input.removeEventListener('input', onInput);
+                input.removeEventListener('lf:commit', onCommit);
+                input.removeEventListener('blur', onBlur);
+                input.removeEventListener('focus', onFocus);
+            },
+        };
+    }
+
+    // =====================================================================================
+    // Widget: number — masked amount/quantity entry, grouped display, hidden raw value.
+    // =====================================================================================
+
+    function initNumber(root) {
+        const input = root.querySelector('[data-lf-ref="input"]');
+        const hidden = root.querySelector('[data-lf-ref="value"]');
+        if (!input || !hidden) {
+            return null;
+        }
+
+        const scale = Math.max(0, Number(root.dataset.lfScale) || 0);
+        const grouping = root.dataset.lfGrouping === 'indian' ? 'indian' : 'plain';
+        const allowNegative = root.dataset.lfNegative !== '0';
+
+        const accept = allowNegative ? /^[0-9.,\-]+$/ : /^[0-9.,]+$/;
+
+        const onBeforeInput = (event) => {
+            if (event.data == null) {
+                return;
+            }
+            if (!accept.test(event.data)) {
+                event.preventDefault();
+            }
+        };
+
+        /** Resolve typed text: blank stays blank; anything else casts (invalid → 0). */
+        const resolve = () => {
+            const fixed = parseFixed(input.value, scale);
+            hidden.value = fixed;
+            input.value = groupNumber(fixed, grouping);
+            return true;
+        };
+
+        const onCommit = () => {
+            resolve();
+        };
+
+        const onBlur = () => {
+            resolve();
+        };
+
+        const onFocus = () => {
+            requestAnimationFrame(() => {
+                if (document.activeElement === input) {
+                    input.select();
+                }
+            });
+        };
+
+        input.addEventListener('beforeinput', onBeforeInput);
+        input.addEventListener('lf:commit', onCommit);
+        input.addEventListener('blur', onBlur);
+        input.addEventListener('focus', onFocus);
+
+        return {
+            destroy() {
+                input.removeEventListener('beforeinput', onBeforeInput);
+                input.removeEventListener('lf:commit', onCommit);
+                input.removeEventListener('blur', onBlur);
+                input.removeEventListener('focus', onFocus);
+            },
+        };
+    }
+
+    // =====================================================================================
+    // Widget: native select — focus arriving from the KEYBOARD auto-opens the picker
+    // (showPicker, transient-activation safe); pointer focus lets the browser handle it.
+    // =====================================================================================
+
+    function initSelect(select) {
+        const onFocus = () => {
+            if (Date.now() - lastPointerDown < 300) {
+                return; // Pointer focus: the click itself opens the native picker.
+            }
+            if (typeof select.showPicker === 'function') {
+                try {
+                    select.showPicker();
+                } catch (e) {
+                    /* No transient activation (e.g. autofocus at load) — stay closed. */
+                }
+            }
+        };
+
+        select.addEventListener('focus', onFocus);
+        return { destroy: () => select.removeEventListener('focus', onFocus) };
+    }
+
+    // =====================================================================================
+    // Widget: Y/N — one-character Busy-style boolean. y/n/1/0 fill it, Space and
+    // Up/Down toggle, hidden input posts '1'/'0' ('' when unanswered).
+    // =====================================================================================
+
+    function initYesNo(root) {
+        const input = root.querySelector('[data-lf-ref="input"]');
+        const hidden = root.querySelector('[data-lf-ref="value"]');
+        if (!input || !hidden) {
+            return null;
+        }
+
+        const apply = (yes) => {
+            input.value = yes ? 'Y' : 'N';
+            hidden.value = yes ? '1' : '0';
+            setInvalid(input, false);
+        };
+
+        const onBeforeInput = (event) => {
+            if (event.data == null) {
+                return;
+            }
+            if (!/^[yYnN10]$/.test(event.data)) {
+                event.preventDefault();
+            }
+        };
+
+        const onInput = () => {
+            const text = input.value.trim();
+            if (text === '') {
+                hidden.value = '';
+                return;
+            }
+            const last = text[text.length - 1].toLowerCase();
+            apply(last === 'y' || last === '1');
+        };
+
+        const onKeydown = (event) => {
+            if (event.key === ' ' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                event.preventDefault();
+                apply(hidden.value !== '1');
+            }
+        };
+
+        const onFocus = () => {
+            requestAnimationFrame(() => {
+                if (document.activeElement === input) {
+                    input.select();
+                }
+            });
+        };
+
+        input.addEventListener('beforeinput', onBeforeInput);
+        input.addEventListener('input', onInput);
+        input.addEventListener('keydown', onKeydown);
+        input.addEventListener('focus', onFocus);
+
+        return {
+            destroy() {
+                input.removeEventListener('beforeinput', onBeforeInput);
+                input.removeEventListener('input', onInput);
+                input.removeEventListener('keydown', onKeydown);
+                input.removeEventListener('focus', onFocus);
+            },
+        };
+    }
+
+    // =====================================================================================
+    // Widget: panel host — the package-rendered <dialog> behind Panel::make(). Opens on
+    // lf:panel (a LaraForm field handing off) AND lgrid:panel (a laragrid column doing
+    // the same); Done/×/Esc close it; closing fires the deferred resume exactly once —
+    // detail.resume() for lf, a bubbling lgrid:panel-done for the grid.
+    // =====================================================================================
+
+    let errorPanelOpened = false;
+
+    function initPanelHost(dialog) {
+        const name = dialog.dataset.lfPanelHost || '';
+        let pendingResume = null;
+
+        const focusFirst = () => {
+            const stops = focusStops(dialog);
+            if (stops.length > 0) {
+                focusStop(stops[0]);
+            }
+        };
+
+        const openWith = (resume) => {
+            pendingResume = resume;
+            dialog.showModal();
+            focusFirst();
+        };
+
+        const onLfPanel = (event) => {
+            if (!event.detail || event.detail.panel !== name || dialog.open) {
+                return;
+            }
+            openWith(typeof event.detail.resume === 'function' ? event.detail.resume : null);
+        };
+
+        const onGridPanel = (event) => {
+            if (!event.detail || event.detail.panel !== name || dialog.open) {
+                return;
+            }
+            const origin = event.target instanceof Element ? event.target : document;
+            const detail = { panel: name, rowKey: event.detail.rowKey };
+            openWith(() => {
+                origin.dispatchEvent(new CustomEvent('lgrid:panel-done', { bubbles: true, detail }));
+            });
+        };
+
+        const onClose = () => {
+            const resume = pendingResume;
+            pendingResume = null;
+            if (resume) {
+                resume();
+            }
+        };
+
+        const onClick = (event) => {
+            if (event.target.closest('[data-lf-panel-done]') || event.target.closest('[data-lf-panel-close]')) {
+                dialog.close('done');
+            }
+        };
+
+        document.addEventListener('lf:panel', onLfPanel);
+        document.addEventListener('lgrid:panel', onGridPanel);
+        dialog.addEventListener('close', onClose);
+        dialog.addEventListener('click', onClick);
+
+        // A server-side validation error inside a CLOSED panel must not stay hidden:
+        // the first errored panel opens itself on load (no resume pending — closing it
+        // simply returns to the form).
+        if (!errorPanelOpened && dialog.querySelector('.lf-error')) {
+            errorPanelOpened = true;
+            requestAnimationFrame(() => {
+                if (!dialog.open && dialog.isConnected) {
+                    dialog.showModal();
+                    focusFirst();
+                }
+            });
+        }
+
+        return {
+            destroy() {
+                document.removeEventListener('lf:panel', onLfPanel);
+                document.removeEventListener('lgrid:panel', onGridPanel);
+                dialog.removeEventListener('close', onClose);
+                dialog.removeEventListener('click', onClick);
+            },
+        };
+    }
+
+    // =====================================================================================
+    // Widget: search select (combobox) — opens on focus, type to filter embedded options
+    // or fetch remote ones (?q=), arrows move the active option, Enter picks (and the
+    // flow advances), Esc reverts. The hidden input carries the VALUE; the visible box
+    // only the label.
+    // =====================================================================================
+
+    function initSearchSelect(root) {
+        const input = root.querySelector('[data-lf-ref="input"]');
+        const hidden = root.querySelector('[data-lf-ref="value"]');
+        const listbox = root.querySelector('[data-lf-ref="listbox"]');
+        if (!input || !hidden || !listbox) {
+            return null;
+        }
+
+        const url = root.dataset.lfUrl || null;
+        const wait = Number(root.dataset.lfDebounce) || 250;
+        const minChars = Number(root.dataset.lfMinChars) || 0;
+        const noResults = root.dataset.lfNoResults || 'No results found';
+
+        const embeddedScript = root.querySelector('script[data-lf-options]');
+        let embedded = [];
+        if (embeddedScript) {
+            try {
+                embedded = JSON.parse(embeddedScript.textContent || '[]');
+            } catch (e) {
+                embedded = [];
+            }
+        }
+
+        let shown = [];          // options currently rendered
+        let known = embedded.slice(); // every option seen (blur-resolve lookup)
+        let active = -1;
+        let open = false;
+        let dirty = false;
+        let seq = 0;             // stale remote response guard
+
+        const optionId = (index) => input.id + '-opt-' + index;
+
+        function render(list) {
+            shown = list;
+            listbox.textContent = '';
+
+            if (list.length === 0) {
+                const empty = el('li', 'lf-option lf-option--empty');
+                empty.textContent = noResults;
+                listbox.appendChild(empty);
+            }
+
+            list.forEach((option, index) => {
+                const item = el('li', 'lf-option');
+                item.id = optionId(index);
+                item.setAttribute('role', 'option');
+                item.textContent = option.label;
+                if (String(option.value) === hidden.value && hidden.value !== '') {
+                    item.setAttribute('aria-selected', 'true');
+                }
+                // mousedown would blur the input — keep focus, select on click.
+                item.addEventListener('mousedown', (event) => event.preventDefault());
+                item.addEventListener('click', () => {
+                    select(option);
+                    input.focus();
+                });
+                listbox.appendChild(item);
+            });
+
+            setActive(list.length > 0 ? 0 : -1);
+        }
+
+        function setActive(index) {
+            active = index;
+            Array.from(listbox.children).forEach((child, i) => {
+                child.classList.toggle('lf-option--active', i === index);
+            });
+            if (index >= 0) {
+                input.setAttribute('aria-activedescendant', optionId(index));
+                const node = listbox.children[index];
+                if (node && typeof node.scrollIntoView === 'function') {
+                    node.scrollIntoView({ block: 'nearest' });
+                }
+            } else {
+                input.removeAttribute('aria-activedescendant');
+            }
+        }
+
+        function openList() {
+            if (!open) {
+                open = true;
+                listbox.hidden = false;
+                input.setAttribute('aria-expanded', 'true');
+                root.classList.add('lf-combo--open');
+            }
+        }
+
+        function closeList() {
+            if (open) {
+                open = false;
+                listbox.hidden = true;
+                input.setAttribute('aria-expanded', 'false');
+                input.removeAttribute('aria-activedescendant');
+                root.classList.remove('lf-combo--open');
+            }
+        }
+
+        function remember(list) {
+            list.forEach((option) => {
+                if (!known.some((k) => String(k.value) === String(option.value))) {
+                    known.push(option);
+                }
+            });
+        }
+
+        let suppressFocusOpen = 0;
+
+        function select(option) {
+            hidden.value = String(option.value);
+            input.value = option.label;
+            dirty = false;
+            setInvalid(input, false);
+            closeList();
+            suppressFocusOpen = Date.now(); // a click-select refocuses — don't reopen
+            hidden.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        function clearSelection() {
+            hidden.value = '';
+            dirty = false;
+            setInvalid(input, false);
+            hidden.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        const filterEmbedded = (query) =>
+            embedded.filter((option) => option.label.toLowerCase().includes(query.toLowerCase()));
+
+        const fetchRemote = debounce((query) => {
+            const current = ++seq;
+            const glue = url.includes('?') ? '&' : '?';
+            fetch(url + glue + 'q=' + encodeURIComponent(query), { headers: { Accept: 'application/json' } })
+                .then((response) => (response.ok ? response.json() : []))
+                .then((list) => {
+                    if (current !== seq) {
+                        return; // A newer query is in flight — drop this stale response.
+                    }
+                    const options = Array.isArray(list) ? list : [];
+                    remember(options);
+                    render(options);
+                    openList();
+                    announce(options.length + (options.length === 1 ? ' result' : ' results'));
+                })
+                .catch(() => {
+                    if (current === seq) {
+                        render([]);
+                        openList();
+                    }
+                });
+        }, wait);
+
+        function showFor(query, all) {
+            if (url) {
+                if (query.length >= minChars) {
+                    fetchRemote(query);
+                }
+                return;
+            }
+            const list = all ? embedded : filterEmbedded(query);
+            render(list);
+            openList();
+        }
+
+        /** Blur/commit resolve: blank clears; label match selects; else refuse. */
+        function resolve() {
+            const text = input.value.trim();
+
+            if (text === '') {
+                clearSelection();
+                return true;
+            }
+
+            if (!dirty && hidden.value !== '') {
+                return true;
+            }
+
+            const exact = known.find((option) => option.label.toLowerCase() === text.toLowerCase());
+            if (exact) {
+                select(exact);
+                return true;
+            }
+
+            const candidates = url
+                ? shown.filter((option) => option.label.toLowerCase().includes(text.toLowerCase()))
+                : filterEmbedded(text);
+            if (candidates.length === 1) {
+                select(candidates[0]);
+                return true;
+            }
+
+            hidden.value = '';
+            setInvalid(input, true);
+            return false;
+        }
+
+        const onInput = () => {
+            dirty = true;
+            if (input.value.trim() === '') {
+                clearSelection();
+                if (!url) {
+                    showFor('', true);
+                }
+                return;
+            }
+            showFor(input.value.trim(), false);
+        };
+
+        const onKeydown = (event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (!open) {
+                    showFor(dirty ? input.value.trim() : '', !dirty);
+                    return;
+                }
+                if (shown.length > 0) {
+                    const delta = event.key === 'ArrowDown' ? 1 : -1;
+                    setActive(Math.min(shown.length - 1, Math.max(0, active + delta)));
+                }
+                return;
+            }
+
+            if (event.key === 'Enter' && open) {
+                if (active >= 0 && shown[active]) {
+                    select(shown[active]);
+                    // Inside an Enter-advance form the flow moves on (Busy commit-move);
+                    // elsewhere swallow the Enter so the browser doesn't submit.
+                    if (!(input.form && input.form.dataset.lfEnter === '1')) {
+                        event.preventDefault();
+                    }
+                }
+                return;
+            }
+
+            if (event.key === 'Escape' && open) {
+                event.preventDefault();
+                event.stopPropagation();
+                closeList();
+                const current = known.find((option) => String(option.value) === hidden.value);
+                input.value = current ? current.label : '';
+                dirty = false;
+            }
+        };
+
+        const onCommit = (event) => {
+            if (!resolve()) {
+                event.preventDefault();
+                announce('No matching option');
+            }
+            closeList();
+        };
+
+        const onBlur = () => {
+            resolve();
+            closeList();
+        };
+
+        const onFocus = () => {
+            if (open || Date.now() - suppressFocusOpen < 300 || input.disabled || input.readOnly) {
+                return;
+            }
+            // Busy-style: landing on the field shows the options immediately.
+            showFor(dirty ? input.value.trim() : '', !dirty);
+        };
+
+        const onDocMousedown = (event) => {
+            if (!root.contains(event.target)) {
+                closeList();
+            }
+        };
+
+        input.addEventListener('input', onInput);
+        input.addEventListener('keydown', onKeydown);
+        input.addEventListener('lf:commit', onCommit);
+        input.addEventListener('blur', onBlur);
+        input.addEventListener('focus', onFocus);
+        document.addEventListener('mousedown', onDocMousedown);
+
+        return {
+            destroy() {
+                input.removeEventListener('input', onInput);
+                input.removeEventListener('keydown', onKeydown);
+                input.removeEventListener('lf:commit', onCommit);
+                input.removeEventListener('blur', onBlur);
+                input.removeEventListener('focus', onFocus);
+                document.removeEventListener('mousedown', onDocMousedown);
+            },
+        };
+    }
+
+    // =====================================================================================
+    // Widget: multi select — the native <select multiple> stays the posted control; the
+    // UI is chips + a filter box + a multiselectable listbox. Enter toggles the active
+    // option (popup stays open for more picks); Enter with the popup CLOSED advances;
+    // Backspace in the empty box removes the last chip.
+    // =====================================================================================
+
+    function initMultiSelect(root) {
+        const native = root.querySelector('[data-lf-ref="select"]');
+        if (!native) {
+            return null;
+        }
+
+        const max = Number(root.dataset.lfMax) || null;
+        const noResults = root.dataset.lfNoResults || 'No results found';
+
+        const options = Array.from(native.options).map((node) => ({
+            value: node.value,
+            label: node.textContent || node.value,
+            el: node,
+        }));
+
+        // Hide the native control (it keeps posting); build the visible UI.
+        native.classList.add('lf-hidden-native');
+        native.setAttribute('tabindex', '-1');
+        native.setAttribute('aria-hidden', 'true');
+
+        const box = el('div', 'lf-multi-box');
+        const chips = el('span', 'lf-chips');
+        const input = el('input', 'lf-control lf-multi-input');
+        input.type = 'text';
+        input.setAttribute('role', 'combobox');
+        input.setAttribute('aria-expanded', 'false');
+        input.setAttribute('aria-autocomplete', 'list');
+        input.setAttribute('autocomplete', 'off');
+        input.id = native.id + '-input';
+        if (native.disabled) {
+            input.disabled = true;
+        }
+
+        const listbox = el('ul', 'lf-popup');
+        listbox.id = native.id + '-listbox';
+        listbox.setAttribute('role', 'listbox');
+        listbox.setAttribute('aria-multiselectable', 'true');
+        listbox.hidden = true;
+        input.setAttribute('aria-controls', listbox.id);
+
+        box.appendChild(chips);
+        box.appendChild(input);
+        root.appendChild(box);
+        root.appendChild(listbox);
+
+        // The field label points at the (now hidden) native select — retarget it.
+        const wrapper = root.closest('.lf-field');
+        const label = wrapper ? wrapper.querySelector('label[for="' + native.id + '"]') : null;
+        if (label) {
+            label.htmlFor = input.id;
+        }
+
+        let shown = [];
+        let active = -1;
+        let open = false;
+
+        const selected = () => options.filter((option) => option.el.selected);
+        const optionId = (index) => native.id + '-opt-' + index;
+
+        function renderChips() {
+            chips.textContent = '';
+            selected().forEach((option) => {
+                const chip = el('span', 'lf-chip');
+                const text = el('span', 'lf-chip-label');
+                text.textContent = option.label;
+                const remove = el('button', 'lf-chip-x');
+                remove.type = 'button';
+                remove.tabIndex = -1;
+                remove.setAttribute('aria-label', 'Remove ' + option.label);
+                remove.textContent = '×';
+                remove.addEventListener('mousedown', (event) => event.preventDefault());
+                remove.addEventListener('click', () => {
+                    toggle(option);
+                    input.focus();
+                });
+                chip.appendChild(text);
+                chip.appendChild(remove);
+                chips.appendChild(chip);
+            });
+        }
+
+        function render(list) {
+            shown = list;
+            listbox.textContent = '';
+
+            if (list.length === 0) {
+                const empty = el('li', 'lf-option lf-option--empty');
+                empty.textContent = noResults;
+                listbox.appendChild(empty);
+            }
+
+            list.forEach((option, index) => {
+                const item = el('li', 'lf-option lf-option--check');
+                item.id = optionId(index);
+                item.setAttribute('role', 'option');
+                item.setAttribute('aria-selected', option.el.selected ? 'true' : 'false');
+                item.textContent = option.label;
+                item.addEventListener('mousedown', (event) => event.preventDefault());
+                item.addEventListener('click', () => {
+                    toggle(option);
+                    input.focus();
+                });
+                listbox.appendChild(item);
+            });
+
+            setActive(list.length > 0 ? 0 : -1);
+        }
+
+        function setActive(index) {
+            active = index;
+            Array.from(listbox.children).forEach((child, i) => {
+                child.classList.toggle('lf-option--active', i === index);
+            });
+            if (index >= 0) {
+                input.setAttribute('aria-activedescendant', optionId(index));
+                const node = listbox.children[index];
+                if (node && typeof node.scrollIntoView === 'function') {
+                    node.scrollIntoView({ block: 'nearest' });
+                }
+            } else {
+                input.removeAttribute('aria-activedescendant');
+            }
+        }
+
+        function openList() {
+            if (!open) {
+                open = true;
+                listbox.hidden = false;
+                input.setAttribute('aria-expanded', 'true');
+                root.classList.add('lf-multi--open');
+            }
+        }
+
+        function closeList() {
+            if (open) {
+                open = false;
+                listbox.hidden = true;
+                input.setAttribute('aria-expanded', 'false');
+                input.removeAttribute('aria-activedescendant');
+                root.classList.remove('lf-multi--open');
+            }
+        }
+
+        function toggle(option) {
+            if (!option.el.selected && max !== null && selected().length >= max) {
+                announce('Maximum ' + max + ' selected');
+                return;
+            }
+            option.el.selected = !option.el.selected;
+            native.dispatchEvent(new Event('change', { bubbles: true }));
+            renderChips();
+
+            const activeBefore = active;
+            render(filter(input.value.trim()));
+            setActive(Math.min(activeBefore, Math.max(0, shown.length - 1)));
+        }
+
+        const filter = (query) =>
+            query === ''
+                ? options
+                : options.filter((option) => option.label.toLowerCase().includes(query.toLowerCase()));
+
+        const onInput = () => {
+            render(filter(input.value.trim()));
+            openList();
+        };
+
+        const onFocus = () => {
+            render(filter(input.value.trim()));
+            openList();
+        };
+
+        const onKeydown = (event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (!open) {
+                    render(filter(input.value.trim()));
+                    openList();
+                    return;
+                }
+                if (shown.length > 0) {
+                    const delta = event.key === 'ArrowDown' ? 1 : -1;
+                    setActive(Math.min(shown.length - 1, Math.max(0, active + delta)));
+                }
+                return;
+            }
+
+            if (event.key === 'Enter' && open) {
+                event.preventDefault(); // Multi-pick: toggle and KEEP the popup open.
+                if (active >= 0 && shown[active]) {
+                    toggle(shown[active]);
+                }
+                return;
+            }
+
+            if (event.key === 'Escape' && open) {
+                event.preventDefault();
+                event.stopPropagation();
+                input.value = '';
+                closeList();
+                return;
+            }
+
+            if (event.key === 'Backspace' && input.value === '') {
+                const picked = selected();
+                if (picked.length > 0) {
+                    toggle(picked[picked.length - 1]);
+                }
+            }
+        };
+
+        const onBlur = () => {
+            input.value = '';
+            closeList();
+        };
+
+        const onDocMousedown = (event) => {
+            if (!root.contains(event.target)) {
+                closeList();
+            }
+        };
+
+        const onBoxMousedown = (event) => {
+            if (event.target === box || event.target === chips) {
+                event.preventDefault();
+                input.focus();
+            }
+        };
+
+        input.addEventListener('input', onInput);
+        input.addEventListener('focus', onFocus);
+        input.addEventListener('keydown', onKeydown);
+        input.addEventListener('blur', onBlur);
+        box.addEventListener('mousedown', onBoxMousedown);
+        document.addEventListener('mousedown', onDocMousedown);
+
+        renderChips();
+
+        return {
+            destroy() {
+                input.removeEventListener('input', onInput);
+                input.removeEventListener('focus', onFocus);
+                input.removeEventListener('keydown', onKeydown);
+                input.removeEventListener('blur', onBlur);
+                box.removeEventListener('mousedown', onBoxMousedown);
+                document.removeEventListener('mousedown', onDocMousedown);
+                box.remove();
+                listbox.remove();
+                native.classList.remove('lf-hidden-native');
+                native.removeAttribute('tabindex');
+                native.removeAttribute('aria-hidden');
+            },
+        };
+    }
+
+    // =====================================================================================
+    // Boot — scan, wire, observe. The laragrid lifecycle model.
+    // =====================================================================================
+
+    /** data-lf type → widget factory. Types with no client behaviour map to null. */
+    const registry = {
+        'text': initText,
+        'date': initDate,
+        'number': initNumber,
+        'select': initSelect,
+        'yesno': initYesNo,
+        'panel': initPanelHost,
+        'search-select': initSearchSelect,
+        'multi-select': initMultiSelect,
+    };
+
+    /** Every live widget: element → instance (for destroy on DOM removal). */
+    const instances = new Map();
+
+    function initIn(scope) {
+        const roots = [];
+        if (scope instanceof Element) {
+            if (scope.matches('[data-lf]')) {
+                roots.push(scope);
+            }
+            roots.push(...scope.querySelectorAll('[data-lf]'));
+            if (scope.matches('[data-lf-form]')) {
+                initFlow(scope);
+            }
+            scope.querySelectorAll('[data-lf-form]').forEach(initFlow);
+        } else {
+            roots.push(...document.querySelectorAll('[data-lf]'));
+            document.querySelectorAll('[data-lf-form]').forEach(initFlow);
+        }
+
+        roots.forEach((node) => {
+            if (node.dataset.lfReady === '1') {
+                return;
+            }
+            const factory = registry[node.dataset.lf];
+            if (!factory) {
+                node.dataset.lfReady = '1';
+                return;
+            }
+            const instance = factory(node);
+            node.dataset.lfReady = '1';
+            if (instance) {
+                instances.set(node, instance);
+            }
+        });
+    }
+
+    function destroyIn(node) {
+        if (!(node instanceof Element)) {
+            return;
+        }
+        instances.forEach((instance, element) => {
+            if (node === element || node.contains(element)) {
+                instance.destroy();
+                instances.delete(element);
+            }
+        });
+    }
+
+    let observer = null;
+
+    function boot() {
+        initIn(document);
+
+        observer = new MutationObserver((mutations) => {
+            mutations.forEach((mutation) => {
+                mutation.addedNodes.forEach((node) => {
+                    if (node instanceof Element) {
+                        initIn(node);
+                    }
+                });
+                mutation.removedNodes.forEach((node) => {
+                    destroyIn(node);
+                });
+            });
+        });
+
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+    }
+
+    // Public API — merged, never replaced, so pre-seeded consumer state survives.
+    window.LaraForm = Object.assign(window.LaraForm || {}, {
+        version: '0.1.0',
+        init: initIn,
+        parseDate: parseFreeform,
+        formatNumber: (value, scale, style) => groupNumber(parseFixed(value, scale), style || 'plain'),
+    });
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+    } else {
+        boot();
+    }
+    // LaraForm v0.1.0 — end of bundle.
+})();

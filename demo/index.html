@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>LaraForm — keyboard playground</title>
+    <link rel="stylesheet" href="../resources/css/laraform.css">
+    <style>
+        body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f8fafc; margin: 0; padding: 2rem 1rem; }
+        .demo { max-width: 34rem; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; }
+        .demo h1 { font-size: 1.25rem; margin: 0 0 0.25rem; }
+        .demo > p { color: #64748b; font-size: 0.8125rem; margin: 0 0 1.5rem; }
+        kbd { background: #f1f5f9; border: 1px solid #cbd5e1; border-bottom-width: 2px; border-radius: 4px; padding: 0 0.375em; font-size: 0.75em; }
+        pre { background: #0f172a; color: #e2e8f0; padding: 1rem; border-radius: 0.5rem; font-size: 0.75rem; overflow: auto; }
+    </style>
+</head>
+<body>
+<div class="demo">
+    <h1>LaraForm playground</h1>
+    <p>
+        Pure keyboard run: <kbd>Enter</kbd> advances (<kbd>Shift+Enter</kbd> back, <kbd>Ctrl+Enter</kbd> in the notes box).
+        Try typing <code>31/12</code>, <code>311226</code> or <code>2.1</code> in the date. Type <code>123456.789</code> in the amount.
+    </p>
+
+    <!-- This markup is exactly what the blade views render — the JS only sees data-lf-*. -->
+    <form data-lf-form data-lf-enter="1" data-lf-enter-last="submit" novalidate id="demo-form">
+
+        <div class="lf-field" data-lf-field="text">
+            <label for="lf-name" class="lf-label">Party name<span class="lf-required" aria-hidden="true">*</span></label>
+            <input type="text" id="lf-name" name="name" value="" class="lf-control" autocomplete="off"
+                   data-lf="text" data-lf-transform="upper" placeholder="Forced UPPERCASE" required autofocus>
+        </div>
+
+        <div class="lf-field" data-lf-field="text">
+            <label for="lf-item" class="lf-label">Item (Enter opens the description panel)</label>
+            <input type="text" id="lf-item" name="item" value="" class="lf-control" autocomplete="off"
+                   data-lf="text" data-lf-panel="item-desc" placeholder="Type an item, press Enter">
+        </div>
+
+        <div class="lf-field" data-lf-field="date">
+            <label for="lf-invoice-date" class="lf-label">Invoice date (FY starts April)</label>
+            <div class="lf-date" data-lf="date" data-lf-display="d-m-Y" data-lf-value-format="Y-m-d"
+                 data-lf-fy-month="4" data-lf-fy-year="2026">
+                <input type="hidden" name="invoice_date" value="" data-lf-ref="value">
+                <input type="text" id="lf-invoice-date" value="" class="lf-control lf-date-input"
+                       inputmode="numeric" autocomplete="off" placeholder="dd-mm-yyyy" data-lf-ref="input">
+            </div>
+            <p class="lf-help">Freeform: 31/12 · 31.12.26 · 311226 · 3112 — snaps on Enter/blur.</p>
+        </div>
+
+        <div class="lf-field" data-lf-field="number">
+            <label for="lf-amount" class="lf-label">Amount (Indian grouping)</label>
+            <div class="lf-number lf-number--prefixed" data-lf="number" data-lf-scale="2" data-lf-grouping="indian" data-lf-negative="1">
+                <input type="hidden" name="amount" value="" data-lf-ref="value">
+                <span class="lf-number-prefix" aria-hidden="true">₹</span>
+                <input type="text" id="lf-amount" value="" class="lf-control lf-number-input" inputmode="decimal" autocomplete="off" data-lf-ref="input">
+            </div>
+        </div>
+
+        <div class="lf-field" data-lf-field="number">
+            <label for="lf-qty" class="lf-label">Quantity</label>
+            <div class="lf-number" data-lf="number" data-lf-scale="0" data-lf-grouping="plain" data-lf-negative="0">
+                <input type="hidden" name="qty" value="" data-lf-ref="value">
+                <input type="text" id="lf-qty" value="" class="lf-control lf-number-input" inputmode="decimal" autocomplete="off" data-lf-ref="input">
+            </div>
+        </div>
+
+        <div class="lf-field" data-lf-field="select">
+            <label for="lf-uom" class="lf-label">Unit</label>
+            <select id="lf-uom" name="uom" class="lf-control lf-select" data-lf="select">
+                <option value="">Pick a unit…</option>
+                <option value="pcs">Pieces</option>
+                <option value="kg">Kilograms</option>
+                <option value="ltr">Litres</option>
+                <option value="box">Boxes</option>
+            </select>
+        </div>
+
+        <div class="lf-field" data-lf-field="search-select">
+            <label for="lf-customer" class="lf-label">Customer (search select)</label>
+            <div class="lf-combo" data-lf="search-select" data-lf-debounce="250" data-lf-min-chars="0" data-lf-no-results="No results found">
+                <input type="hidden" name="customer_id" value="" data-lf-ref="value">
+                <input type="text" id="lf-customer" value="" class="lf-control lf-combo-input" role="combobox"
+                       aria-expanded="false" aria-autocomplete="list" aria-controls="lf-customer-listbox"
+                       autocomplete="off" placeholder="Type to search…" data-lf-ref="input">
+                <ul class="lf-popup" id="lf-customer-listbox" role="listbox" hidden data-lf-ref="listbox"></ul>
+                <script type="application/json" data-lf-options>[
+                    {"value":"1","label":"Aarav Traders"},
+                    {"value":"2","label":"Bharat Electronics"},
+                    {"value":"3","label":"Chennai Silks"},
+                    {"value":"4","label":"Deccan Hardware"},
+                    {"value":"5","label":"Everest Foods"},
+                    {"value":"6","label":"Ganga Textiles"}
+                ]</script>
+            </div>
+        </div>
+
+        <div class="lf-field" data-lf-field="multi-select">
+            <label for="lf-tags" class="lf-label">Tags (multi select)</label>
+            <div class="lf-multi" data-lf="multi-select" data-lf-max="4" data-lf-no-results="No results found">
+                <select id="lf-tags" name="tags[]" multiple class="lf-control lf-select" data-lf-ref="select">
+                    <option value="wholesale">Wholesale</option>
+                    <option value="retail">Retail</option>
+                    <option value="export">Export</option>
+                    <option value="credit">Credit</option>
+                    <option value="priority">Priority</option>
+                </select>
+            </div>
+            <p class="lf-help">Enter toggles, popup stays open. Backspace removes the last chip.</p>
+        </div>
+
+        <fieldset class="lf-field lf-fieldset" data-lf-field="radio" data-lf="group">
+            <legend class="lf-label">Payment mode</legend>
+            <div class="lf-group lf-group--inline">
+                <label class="lf-check-row" for="lf-pay-0">
+                    <input type="radio" id="lf-pay-0" name="payment" value="cash" class="lf-radio">
+                    <span class="lf-label lf-label--inline">Cash</span>
+                </label>
+                <label class="lf-check-row" for="lf-pay-1">
+                    <input type="radio" id="lf-pay-1" name="payment" value="upi" class="lf-radio">
+                    <span class="lf-label lf-label--inline">UPI</span>
+                </label>
+                <label class="lf-check-row" for="lf-pay-2">
+                    <input type="radio" id="lf-pay-2" name="payment" value="credit" class="lf-radio">
+                    <span class="lf-label lf-label--inline">Credit</span>
+                </label>
+            </div>
+        </fieldset>
+
+        <div class="lf-field" data-lf-field="yesno">
+            <label for="lf-taxable" class="lf-label">Taxable? (type y/n, Space toggles)</label>
+            <div class="lf-yesno" data-lf="yesno">
+                <input type="hidden" name="taxable" value="" data-lf-ref="value">
+                <input type="text" id="lf-taxable" value="" class="lf-control lf-yesno-input" maxlength="1"
+                       autocomplete="off" placeholder="Y/N" data-lf-ref="input">
+            </div>
+        </div>
+
+        <div class="lf-field lf-field--check" data-lf-field="toggle">
+            <input type="hidden" name="active" value="0">
+            <label class="lf-check-row" for="lf-active">
+                <input type="checkbox" id="lf-active" name="active" value="1" class="lf-toggle" role="switch" data-lf="toggle" checked>
+                <span class="lf-label lf-label--inline">Active</span>
+            </label>
+        </div>
+
+        <div class="lf-field" data-lf-field="textarea">
+            <label for="lf-notes" class="lf-label">Notes</label>
+            <textarea id="lf-notes" name="notes" rows="3" class="lf-control lf-textarea" data-lf="textarea"
+                      placeholder="Enter = newline here; Ctrl+Enter advances"></textarea>
+        </div>
+
+        <!-- Package-rendered panel (exactly what Panel::make('item-desc') emits). The
+             built-in driver opens it on lf:panel / lgrid:panel and resumes on close;
+             being INSIDE the form, desc1/desc2 post with the payload. -->
+        <dialog class="lf-panel" data-lf="panel" data-lf-panel-host="item-desc" aria-labelledby="lf-panel-item-desc-title">
+            <div class="lf-panel-head">
+                <h2 class="lf-panel-title" id="lf-panel-item-desc-title">Item description</h2>
+                <button type="button" class="lf-panel-x" data-lf-panel-close aria-label="Close">&times;</button>
+            </div>
+            <div class="lf-panel-body">
+                <div class="lf-field" data-lf-field="text">
+                    <label for="lf-desc1" class="lf-label">Description 1</label>
+                    <input type="text" id="lf-desc1" name="desc1" class="lf-control" data-lf="text" autocomplete="off">
+                </div>
+                <div class="lf-field" data-lf-field="text">
+                    <label for="lf-desc2" class="lf-label">Description 2</label>
+                    <input type="text" id="lf-desc2" name="desc2" class="lf-control" data-lf="text" autocomplete="off" placeholder="Optional">
+                </div>
+            </div>
+            <div class="lf-panel-foot">
+                <span class="lf-panel-hint">Enter to move down · Esc to close</span>
+                <button type="button" class="lf-submit" data-lf-panel-done>Done</button>
+            </div>
+        </dialog>
+
+        <div class="lf-actions">
+            <button type="submit" class="lf-submit">Save</button>
+        </div>
+    </form>
+
+    <pre id="posted" hidden></pre>
+</div>
+
+<script src="../resources/js/laraform.js" defer></script>
+<script>
+    // Show what WOULD post instead of navigating — the hidden canonical inputs are the story.
+    document.getElementById('demo-form').addEventListener('submit', function (event) {
+        event.preventDefault();
+        const data = new FormData(this);
+        const lines = [];
+        for (const [key, value] of data.entries()) {
+            lines.push(key + ' = ' + JSON.stringify(value));
+        }
+        const out = document.getElementById('posted');
+        out.hidden = false;
+        out.textContent = 'POST payload\n————————————\n' + lines.join('\n');
+        out.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+</script>
+</body>
+</html>
