@@ -48,7 +48,7 @@ Optional publishes: `--tag=laraform-config`, `--tag=laraform-views`, `--tag=lara
 | `TextField` | string | `->type('email')`, `->maxlength()`, `->upper()` / `->lower()` live case transform |
 | `TextareaField` | string | `->rows()`; Enter stays newline, Ctrl+Enter advances |
 | `SelectField` | string | native `<select>`, embedded `->options()` |
-| `SearchSelectField` | string (hidden) | combobox; `->options()` embedded or `->optionsUrl()` remote (`?q=` → `[{value,label}]`) |
+| `SearchSelectField` | string (hidden) | combobox; `->options()` embedded, `->optionsUrl()` remote (`?q=` → `[{value,label}]`), or `->searchVia('name')` through an app-registered JS adapter |
 | `MultiSelectField` | `name[]` array | chips + filter listbox over a native `<select multiple>`; `->max()` |
 | `DateField` | canonical `Y-m-d` (hidden) | Busy-style freeform entry — see below |
 | `MoneyField` | fixed-scale string (hidden) | `->decimals()`, `->indian()` / `->grouping()`, `->prefix()`, `->negative(false)` |
@@ -272,12 +272,40 @@ anywhere with `{!! $component !!}`.
 
 ## JS API
 
-`window.LaraForm` — `init(root)` wires late-arriving markup (a MutationObserver already
-covers Livewire morphs and fetched modals), `parseDate(text, fyMonth, fyYear, order?)`
-and `formatNumber(value, scale, style)` expose the shared parsers.
+`window.LaraForm`:
+
+- `init(root)` — wire late-arriving markup (a MutationObserver already covers Livewire
+  morphs and fetched modals).
+- `setValue(target, value, label?)` — programmatically set a field's canonical value
+  and repaint its display (target: the `[data-lf]` root, any node inside it, or a
+  selector). No `input`/`change` echo — server-originated changes must not loop back.
+- `registerSearch(name, handler)` — register a combobox search adapter:
+  `(query) => [{value, label}]` or a Promise of it; pair with `->searchVia(name)`.
+- `parseDate(text, fyMonth, fyYear, order?)` / `formatNumber(value, scale, style)` —
+  the shared parsers.
+- `pending` — boot-order-safe registration queue: scripts that run before the bundle
+  push callbacks (`(window.LaraForm ??= {pending: []}).pending.push((LF) => ...)`);
+  each runs with the live API at boot, late pushes run immediately.
 
 Events: `lf:commit` (cancelable, before an advance), `lf:panel` / `lf:panel-done`
-(the modal handoff), `change` on the hidden input after a combobox pick.
+(the modal handoff). Every committed value — date resolve, number cast, Y/N toggle,
+combobox pick/clear, multi-select toggle — dispatches bubbling `input` **and** `change`
+on the posted (hidden or native) input, and only when the value actually changed.
+
+## Livewire
+
+The package stays framework-free; these three seams make a thin app-side bridge all
+Livewire needs:
+
+1. **Client → server:** `wire:model` on the field name works because committed values
+   dispatch `input` on the posted input.
+2. **Server → client:** watch your property and repaint via
+   `LaraForm.setValue('#lf-uom', value, label)` — edit screens and dependent fields
+   (item pick pre-filling UoM) stay in sync after morphs.
+3. **Search transport:** back a combobox with your component instead of a JSON
+   endpoint — `LaraForm.registerSearch('accounts', (q) => $wire.searchAccounts(q))`
+   plus `->searchVia('accounts')` keeps tenant scoping and permission gating inside
+   Livewire.
 
 ## Demo
 

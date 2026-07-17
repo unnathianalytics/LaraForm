@@ -64,6 +64,27 @@
         lastPointerDown = Date.now();
     }, true);
 
+    /**
+     * Announce a committed hidden-input value to the outside world. BOTH events fire:
+     * `input` is what Livewire's wire:model listens for, `change` is the classic form
+     * signal — the Livewire-bridge seam the larafin migration assessment asked for.
+     */
+    function notifyCommit(hidden) {
+        hidden.dispatchEvent(new Event('input', { bubbles: true }));
+        hidden.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    /**
+     * App-supplied combobox search adapters: name → (query) => list|Promise<list> of
+     * {value, label}. The transport seam that keeps tenant scoping and permission
+     * gating inside the host (e.g. a $wire-backed adapter) instead of forcing JSON
+     * endpoints. Registered via LaraForm.registerSearch() or the pending queue.
+     */
+    const searchAdapters = {};
+    function registerSearch(name, handler) {
+        searchAdapters[name] = handler;
+    }
+
     /** Mark/unmark the wrapper invalid state (mirror of the server-rendered error state). */
     function setInvalid(control, invalid) {
         const wrapper = control.closest('.lf-field');
@@ -787,11 +808,15 @@
         /** Resolve the typed text → true when the field is committable (valid or blank). */
         const resolve = () => {
             const text = input.value.trim();
+            const before = hidden.value;
 
             if (text === '') {
                 hidden.value = '';
                 setInvalid(input, false);
                 dirty = false;
+                if (before !== '') {
+                    notifyCommit(hidden);
+                }
                 return true;
             }
 
@@ -814,6 +839,9 @@
             hidden.value = formatCanonical(parts, valueFormat);
             setInvalid(input, false);
             dirty = false;
+            if (hidden.value !== before) {
+                notifyCommit(hidden);
+            }
             return true;
         };
 
@@ -843,6 +871,20 @@
         input.addEventListener('focus', onFocus);
 
         return {
+            /** Server→client repaint seam: set the canonical value, snap the display. */
+            setValue(value) {
+                const canonical = value == null ? '' : String(value).trim();
+                if (canonical === '') {
+                    hidden.value = '';
+                    input.value = '';
+                } else {
+                    const parts = partsFromValue(canonical) || isoParts(canonical);
+                    hidden.value = parts ? formatCanonical(parts, valueFormat) : canonical;
+                    input.value = parts ? renderPattern(parts, display) : canonical;
+                }
+                dirty = false;
+                setInvalid(input, false);
+            },
             destroy() {
                 input.removeEventListener('beforeinput', onBeforeInput);
                 input.removeEventListener('input', onInput);
@@ -881,9 +923,13 @@
 
         /** Resolve typed text: blank stays blank; anything else casts (invalid → 0). */
         const resolve = () => {
+            const before = hidden.value;
             const fixed = parseFixed(input.value, scale);
             hidden.value = fixed;
             input.value = groupNumber(fixed, grouping);
+            if (hidden.value !== before) {
+                notifyCommit(hidden);
+            }
             return true;
         };
 
@@ -909,6 +955,13 @@
         input.addEventListener('focus', onFocus);
 
         return {
+            /** Server→client repaint seam: set the raw value, snap the grouped display. */
+            setValue(value) {
+                const fixed = value == null || value === '' ? '' : parseFixed(String(value), scale);
+                hidden.value = fixed;
+                input.value = groupNumber(fixed, grouping);
+                setInvalid(input, false);
+            },
             destroy() {
                 input.removeEventListener('beforeinput', onBeforeInput);
                 input.removeEventListener('lf:commit', onCommit);
@@ -954,10 +1007,13 @@
         }
 
         const apply = (yes) => {
+            const before = hidden.value;
             input.value = yes ? 'Y' : 'N';
             hidden.value = yes ? '1' : '0';
             setInvalid(input, false);
-            hidden.dispatchEvent(new Event('change', { bubbles: true }));
+            if (hidden.value !== before) {
+                notifyCommit(hidden);
+            }
         };
 
         const onBeforeInput = (event) => {
@@ -972,7 +1028,10 @@
         const onInput = () => {
             const text = input.value.trim();
             if (text === '') {
-                hidden.value = '';
+                if (hidden.value !== '') {
+                    hidden.value = '';
+                    notifyCommit(hidden);
+                }
                 return;
             }
             const last = text[text.length - 1].toLowerCase();
@@ -1000,6 +1059,19 @@
         input.addEventListener('focus', onFocus);
 
         return {
+            /** Server→client repaint seam. Accepts the YnCast truthy set; ''/null clears. */
+            setValue(value) {
+                const text = value == null ? '' : String(value).trim().toLowerCase();
+                if (text === '') {
+                    hidden.value = '';
+                    input.value = '';
+                } else {
+                    const yes = ['y', 'yes', '1', 'true', 'on'].includes(text);
+                    input.value = yes ? 'Y' : 'N';
+                    hidden.value = yes ? '1' : '0';
+                }
+                setInvalid(input, false);
+            },
             destroy() {
                 input.removeEventListener('beforeinput', onBeforeInput);
                 input.removeEventListener('input', onInput);
@@ -1111,6 +1183,7 @@
         }
 
         const url = root.dataset.lfUrl || null;
+        const via = root.dataset.lfSearch || null; // app-registered adapter name
         const wait = Number(root.dataset.lfDebounce) || 250;
         const minChars = Number(root.dataset.lfMinChars) || 0;
         const noResults = root.dataset.lfNoResults || 'No results found';
@@ -1216,14 +1289,17 @@
             setInvalid(input, false);
             closeList();
             suppressFocusOpen = Date.now(); // a click-select refocuses — don't reopen
-            hidden.dispatchEvent(new Event('change', { bubbles: true }));
+            notifyCommit(hidden);
         }
 
         function clearSelection() {
+            const before = hidden.value;
             hidden.value = '';
             dirty = false;
             setInvalid(input, false);
-            hidden.dispatchEvent(new Event('change', { bubbles: true }));
+            if (before !== '') {
+                notifyCommit(hidden);
+            }
         }
 
         const filterEmbedded = (query) =>
@@ -1231,9 +1307,18 @@
 
         const fetchRemote = debounce((query) => {
             const current = ++seq;
-            const glue = url.includes('?') ? '&' : '?';
-            fetch(url + glue + 'q=' + encodeURIComponent(query), { headers: { Accept: 'application/json' } })
-                .then((response) => (response.ok ? response.json() : []))
+
+            let source;
+            if (via) {
+                const handler = searchAdapters[via];
+                source = handler ? Promise.resolve().then(() => handler(query)) : Promise.resolve([]);
+            } else {
+                const glue = url.includes('?') ? '&' : '?';
+                source = fetch(url + glue + 'q=' + encodeURIComponent(query), { headers: { Accept: 'application/json' } })
+                    .then((response) => (response.ok ? response.json() : []));
+            }
+
+            source
                 .then((list) => {
                     if (current !== seq) {
                         return; // A newer query is in flight — drop this stale response.
@@ -1253,7 +1338,7 @@
         }, wait);
 
         function showFor(query, all) {
-            if (url) {
+            if (url || via) {
                 if (query.length >= minChars) {
                     fetchRemote(query);
                 }
@@ -1283,7 +1368,7 @@
                 return true;
             }
 
-            const candidates = url
+            const candidates = url || via
                 ? shown.filter((option) => option.label.toLowerCase().includes(text.toLowerCase()))
                 : filterEmbedded(text);
             if (candidates.length === 1) {
@@ -1300,7 +1385,7 @@
             dirty = true;
             if (input.value.trim() === '') {
                 clearSelection();
-                if (!url) {
+                if (!url && !via) {
                     showFor('', true);
                 }
                 return;
@@ -1379,6 +1464,23 @@
         document.addEventListener('mousedown', onDocMousedown);
 
         return {
+            /** Server→client repaint seam: set value (+ label for options not yet seen). */
+            setValue(value, label) {
+                const canonical = value == null ? '' : String(value);
+                hidden.value = canonical;
+                if (canonical === '') {
+                    input.value = '';
+                } else {
+                    const knownOption = known.find((option) => String(option.value) === canonical);
+                    input.value = label != null ? String(label) : (knownOption ? knownOption.label : canonical);
+                    if (label != null && !knownOption) {
+                        known.push({ value: canonical, label: String(label) });
+                    }
+                }
+                dirty = false;
+                setInvalid(input, false);
+                closeList();
+            },
             destroy() {
                 input.removeEventListener('input', onInput);
                 input.removeEventListener('keydown', onKeydown);
@@ -1546,7 +1648,7 @@
                 return;
             }
             option.el.selected = !option.el.selected;
-            native.dispatchEvent(new Event('change', { bubbles: true }));
+            notifyCommit(native);
             renderChips();
 
             const activeBefore = active;
@@ -1636,6 +1738,19 @@
         renderChips();
 
         return {
+            /** Server→client repaint seam: replace the selection (array of values). */
+            setValue(values) {
+                const list = Array.isArray(values)
+                    ? values.map(String)
+                    : (values == null || values === '' ? [] : [String(values)]);
+                options.forEach((option) => {
+                    option.el.selected = list.includes(String(option.value));
+                });
+                renderChips();
+                if (open) {
+                    render(filter(input.value.trim()));
+                }
+            },
             destroy() {
                 input.removeEventListener('input', onInput);
                 input.removeEventListener('focus', onFocus);
@@ -1737,18 +1852,68 @@
         observer.observe(document.documentElement, { childList: true, subtree: true });
     }
 
+    /**
+     * Programmatically set a field's value and repaint its display — the server→client
+     * half of a Livewire bridge ($wire.$watch(...) → LaraForm.setValue(...)). Accepts
+     * the [data-lf] root, any node inside it, or a selector; canonical values in, no
+     * input/change echo out (server-originated changes must not loop back).
+     */
+    function setFieldValue(target, value, label) {
+        const node = typeof target === 'string' ? document.querySelector(target) : target;
+        if (!node || !(node instanceof Element)) {
+            return false;
+        }
+        const root = node.matches('[data-lf]') ? node : node.closest('[data-lf]');
+        const instance = root ? instances.get(root) : null;
+        if (instance && typeof instance.setValue === 'function') {
+            instance.setValue(value, label);
+            return true;
+        }
+        if ('value' in node) {
+            node.value = value == null ? '' : String(value);
+            return true;
+        }
+        return false;
+    }
+
     // Public API — merged, never replaced, so pre-seeded consumer state survives.
     window.LaraForm = Object.assign(window.LaraForm || {}, {
-        version: '0.3.0',
+        version: '0.4.0',
         init: initIn,
         parseDate: parseFreeform,
         formatNumber: (value, scale, style) => groupNumber(parseFixed(value, scale), style || 'plain'),
+        setValue: setFieldValue,
+        registerSearch,
     });
+
+    // Drain the pre-seeded registration queue (the laragrid boot-order contract): a
+    // consumer script that ran BEFORE this bundle pushes callbacks onto
+    // window.LaraForm.pending; each runs now with the live API, and late pushes run
+    // immediately via the replacement shim.
+    (function drainPending() {
+        const queued = Array.isArray(window.LaraForm.pending) ? window.LaraForm.pending.splice(0) : [];
+        window.LaraForm.pending = {
+            push(fn) {
+                try {
+                    fn(window.LaraForm);
+                } catch (e) {
+                    /* consumer error — never break the form kit */
+                }
+            },
+        };
+        queued.forEach((fn) => {
+            try {
+                fn(window.LaraForm);
+            } catch (e) {
+                /* consumer error */
+            }
+        });
+    })();
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', boot);
     } else {
         boot();
     }
-    // LaraForm v0.3.0 — end of bundle.
+    // LaraForm v0.4.0 — end of bundle.
 })();

@@ -25,6 +25,9 @@ final class SearchSelectField extends Field
 
     protected ?string $optionsUrl = null;
 
+    /** App-registered JS search adapter name (LaraForm.registerSearch) — wins over optionsUrl. */
+    protected ?string $searchVia = null;
+
     protected ?int $minChars = null;
 
     protected ?string $noResultsText = null;
@@ -33,6 +36,19 @@ final class SearchSelectField extends Field
     public function optionsUrl(string $url): static
     {
         $this->optionsUrl = $url;
+
+        return $this;
+    }
+
+    /**
+     * Search through an app-registered JS adapter instead of a URL:
+     * LaraForm.registerSearch('accounts', async (q) => [...]) client-side, then
+     * ->searchVia('accounts') here. Keeps tenant scoping and permission gating inside
+     * the host (e.g. a Livewire $wire-backed adapter) — no JSON endpoint needed.
+     */
+    public function searchVia(string $adapter): static
+    {
+        $this->searchVia = $adapter;
 
         return $this;
     }
@@ -56,6 +72,11 @@ final class SearchSelectField extends Field
     public function getOptionsUrl(): ?string
     {
         return $this->optionsUrl;
+    }
+
+    public function getSearchVia(): ?string
+    {
+        return $this->searchVia;
     }
 
     public function getMinChars(): int

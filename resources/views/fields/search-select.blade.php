@@ -13,6 +13,7 @@
         class="lf-combo"
         data-lf="search-select"
         @if ($field->getOptionsUrl() !== null) data-lf-url="{{ $field->getOptionsUrl() }}" @endif
+        @if ($field->getSearchVia() !== null) data-lf-search="{{ $field->getSearchVia() }}" @endif
         data-lf-debounce="{{ $field->getDebounce() }}"
         data-lf-min-chars="{{ $field->getMinChars() }}"
         data-lf-no-results="{{ $field->getNoResultsText() }}"
