@@ -58,6 +58,7 @@ Optional publishes: `--tag=laraform-config`, `--tag=laraform-views`, `--tag=lara
 | `ToggleField` | `'1'` / `'0'` | switch-styled checkbox, `role="switch"` |
 | `CheckboxGroupField` | `name[]` array | fieldset of native checkboxes; `->inline()` |
 | `RadioField` | string | fieldset of native radios (browser roving-arrow model); `->inline()` |
+| `HiddenField` | string | bare `<input type="hidden">` — ids, mode flags, tokens; no wrapper, never a focus stop |
 
 Every field chains the shared surface: `label · placeholder · help · default · required ·
 disabled · readonly · autofocus · id · attributes([...]) · class() · controlClass()`.
