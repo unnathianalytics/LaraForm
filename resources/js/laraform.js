@@ -65,6 +65,32 @@
     }, true);
 
     /**
+     * Select an input's editable text whenever it receives focus. The delegated listener
+     * covers every LaraForm input type, including controls created later by a widget or
+     * Livewire morph. Browsers ignore `select()` for non-text inputs; the try/catch keeps
+     * those native controls on the same harmless path without maintaining a type allowlist.
+     */
+    function selectFocusedInput(event) {
+        const input = event.target;
+        if (!(input instanceof HTMLInputElement) || input.type === 'hidden' || !input.closest('[data-lf]')) {
+            return;
+        }
+
+        requestAnimationFrame(() => {
+            if (document.activeElement !== input) {
+                return;
+            }
+            try {
+                input.select();
+            } catch (e) {
+                /* This input type has no selectable text. */
+            }
+        });
+    }
+
+    document.addEventListener('focus', selectFocusedInput, true);
+
+    /**
      * Announce a committed hidden-input value to the outside world. BOTH events fire:
      * `input` is what Livewire's wire:model listens for, `change` is the classic form
      * signal — the Livewire-bridge seam the larafin migration assessment asked for.
@@ -383,7 +409,7 @@
         return stops.findIndex((stop) => (group ? group.contains(stop) : stop === control));
     }
 
-    /** Focus a stop: a group focuses its checked member (else first); text boxes select-all. */
+    /** Focus a stop: a group focuses its checked member (else first). */
     function focusStop(stop) {
         const group = stop.closest('[data-lf="group"]');
         let target = stop;
@@ -391,9 +417,6 @@
             target = group.querySelector('input:checked:not([disabled])') || stop;
         }
         target.focus();
-        if (typeof target.select === 'function' && /^(text|search|tel|url|email|password)$/.test(target.type || '')) {
-            target.select();
-        }
     }
 
     /**
@@ -856,19 +879,10 @@
             resolve();
         };
 
-        const onFocus = () => {
-            requestAnimationFrame(() => {
-                if (document.activeElement === input) {
-                    input.select();
-                }
-            });
-        };
-
         input.addEventListener('beforeinput', onBeforeInput);
         input.addEventListener('input', onInput);
         input.addEventListener('lf:commit', onCommit);
         input.addEventListener('blur', onBlur);
-        input.addEventListener('focus', onFocus);
 
         return {
             /** Server→client repaint seam: set the canonical value, snap the display. */
@@ -890,7 +904,6 @@
                 input.removeEventListener('input', onInput);
                 input.removeEventListener('lf:commit', onCommit);
                 input.removeEventListener('blur', onBlur);
-                input.removeEventListener('focus', onFocus);
             },
         };
     }
@@ -941,18 +954,9 @@
             resolve();
         };
 
-        const onFocus = () => {
-            requestAnimationFrame(() => {
-                if (document.activeElement === input) {
-                    input.select();
-                }
-            });
-        };
-
         input.addEventListener('beforeinput', onBeforeInput);
         input.addEventListener('lf:commit', onCommit);
         input.addEventListener('blur', onBlur);
-        input.addEventListener('focus', onFocus);
 
         return {
             /** Server→client repaint seam: set the raw value, snap the grouped display. */
@@ -966,7 +970,6 @@
                 input.removeEventListener('beforeinput', onBeforeInput);
                 input.removeEventListener('lf:commit', onCommit);
                 input.removeEventListener('blur', onBlur);
-                input.removeEventListener('focus', onFocus);
             },
         };
     }
@@ -1045,18 +1048,9 @@
             }
         };
 
-        const onFocus = () => {
-            requestAnimationFrame(() => {
-                if (document.activeElement === input) {
-                    input.select();
-                }
-            });
-        };
-
         input.addEventListener('beforeinput', onBeforeInput);
         input.addEventListener('input', onInput);
         input.addEventListener('keydown', onKeydown);
-        input.addEventListener('focus', onFocus);
 
         return {
             /** Server→client repaint seam. Accepts the YnCast truthy set; ''/null clears. */
@@ -1076,7 +1070,6 @@
                 input.removeEventListener('beforeinput', onBeforeInput);
                 input.removeEventListener('input', onInput);
                 input.removeEventListener('keydown', onKeydown);
-                input.removeEventListener('focus', onFocus);
             },
         };
     }

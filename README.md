@@ -114,6 +114,7 @@ scale, posted as a fixed-scale string via the hidden input. Display grouping is 
 | Shift+Enter | any field | commit + back |
 | Ctrl+Enter | textarea | advance (plain Enter = newline) |
 | Enter | last field | submit the form (config/`->enterOnLast('stay')`) |
+| focus | any input | select its existing editable text |
 | focus | select / search / multi select | popup opens immediately (keyboard focus; native selects via `showPicker`) |
 | ↓ / ↑ | search/multi select | open popup, move active option |
 | y / n / Space / ↑↓ | Y/N field | set or toggle the answer |
