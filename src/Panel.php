@@ -50,6 +50,9 @@ final class Panel extends Component
     /** CSS width for the dialog (--lf-panel-width), or null for the theme default. */
     protected ?string $width = null;
 
+    /** Slots resolved for the current render — see renderedSlots(). @var list<HtmlString>|null */
+    private ?array $resolvedSlots = null;
+
     /**
      * @param  string  $name  The panel identity — what Field::opensPanel() /
      *                        DateColumn-style lgrid:panel events address it by.
@@ -112,17 +115,13 @@ final class Panel extends Component
     /** Append one content slot: a Field, any Htmlable (raw), or a plain string (escaped). */
     public function slot(Field|Htmlable|string $content): static
     {
-        $this->slots[] = ['type' => 'render', 'content' => $content];
-
-        return $this;
+        return $this->pushSlot(['type' => 'render', 'content' => $content]);
     }
 
     /** Append a blade partial slot, resolved lazily at render time. */
     public function view(string $view, array $data = []): static
     {
-        $this->slots[] = ['type' => 'view', 'view' => $view, 'data' => $data];
-
-        return $this;
+        return $this->pushSlot(['type' => 'view', 'view' => $view, 'data' => $data]);
     }
 
     /**
@@ -132,7 +131,18 @@ final class Panel extends Component
      */
     public function livewire(string $component, array $params = []): static
     {
-        $this->slots[] = ['type' => 'livewire', 'component' => $component, 'params' => $params];
+        return $this->pushSlot(['type' => 'livewire', 'component' => $component, 'params' => $params]);
+    }
+
+    /**
+     * Append a slot and drop any resolved-slot cache — later content must still render.
+     *
+     * @param  array<string, mixed>  $slot
+     */
+    private function pushSlot(array $slot): static
+    {
+        $this->slots[] = $slot;
+        $this->resolvedSlots = null;
 
         return $this;
     }
@@ -173,7 +183,11 @@ final class Panel extends Component
      */
     public function renderedSlots(): array
     {
-        return array_map(function (array $slot): HtmlString {
+        if ($this->resolvedSlots !== null) {
+            return $this->resolvedSlots;
+        }
+
+        return $this->resolvedSlots = array_map(function (array $slot): HtmlString {
             return match ($slot['type']) {
                 'view' => new HtmlString(view($slot['view'], $slot['data'])->render()),
                 'livewire' => $this->renderLivewire($slot['component'], $slot['params']),
@@ -182,6 +196,28 @@ final class Panel extends Component
                     : new HtmlString(e((string) $slot['content'])),
             };
         }, $this->slots);
+    }
+
+    /**
+     * Resolve the slots BEFORE handing off to the view, then render.
+     *
+     * Blade wraps anything thrown inside a view in a ViewException, which would bury the
+     * actionable RuntimeException from a ->livewire() slot on an app without Livewire.
+     * Resolving here lets that surface to the caller as itself; the view's own
+     * renderedSlots() call then reads the memo, so nothing renders twice.
+     *
+     * The memo is dropped afterwards: resolved slots carry request state (old() input,
+     * $errors), so it must never outlive the render that produced it.
+     */
+    public function toHtml(): string
+    {
+        $this->renderedSlots();
+
+        try {
+            return parent::toHtml();
+        } finally {
+            $this->resolvedSlots = null;
+        }
     }
 
     public function viewName(): string

@@ -112,3 +112,18 @@ it('exposes panel name and object from either declaration shape', function () {
         ->and(TextField::make('a')->opensPanel('y')->getOpensPanel())->toBe('y')
         ->and(TextField::make('a')->opensPanel('y')->getPanel())->toBeNull();
 });
+
+it('resolves slots per render, never caching them across renders', function () {
+    // Slots are resolved ahead of the view so a ->livewire() failure surfaces as itself
+    // rather than a ViewException. That memo is render-scoped on purpose: resolved slots
+    // embed request state (old() input, $errors) and must not outlive their render.
+    $panel = Panel::make('p')->fields([TextField::make('a')->label('A')]);
+
+    expect($panel->toHtml())->toBe($panel->toHtml())->toContain('name="a"');
+
+    // Content added after a render still shows up.
+    $panel->slot(TextField::make('b')->label('B'));
+    expect($panel->toHtml())->toContain('name="a"')->toContain('name="b"');
+
+    expect((new ReflectionProperty(Panel::class, 'resolvedSlots'))->getValue($panel))->toBeNull();
+});

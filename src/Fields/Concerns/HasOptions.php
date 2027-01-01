@@ -29,8 +29,10 @@ trait HasOptions
     /**
      * Declare the embedded options.
      *
-     * @param  array<int|string, mixed>  $options  value => label map, list of {value, label}
-     *                                             arrays, or list of scalar values.
+     * @param  array<int|string, mixed>  $options  value => label map (string OR integer
+     *                                             keys — ->pluck('name', 'id') works), list
+     *                                             of {value, label} arrays, or list of
+     *                                             scalar values (value === label).
      */
     public function options(array $options): static
     {
@@ -69,14 +71,19 @@ trait HasOptions
     {
         $normalized = [];
 
+        // A LIST (sequential keys from 0) is a bag of scalars where value === label.
+        // Anything else is a value => label map — including an INTEGER-keyed one, which is
+        // what ->pluck('name', 'id') hands back, so those keys must survive as the values.
+        $isMap = ! array_is_list($options);
+
         foreach ($options as $key => $option) {
             if (is_array($option)) {
                 // {value, label} entry (label falls back to the value).
                 $value = (string) ($option['value'] ?? '');
                 $label = (string) ($option['label'] ?? $value);
-            } elseif (is_string($key)) {
+            } elseif ($isMap) {
                 // Assoc map: value => label.
-                $value = $key;
+                $value = (string) $key;
                 $label = (string) $option;
             } else {
                 // Scalar list: value === label.

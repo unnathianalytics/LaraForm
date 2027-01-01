@@ -122,8 +122,20 @@ it('renders radio and checkbox groups as fieldsets with one group stop', functio
     expect($radio)
         ->toContain('<fieldset')
         ->toContain('data-lf="group"')
-        ->toContain('lf-group--inline')
-        ->toContain('value="upi" checked');
+        ->toContain('lf-group--inline');
+
+    // `checked` must land on the DEFAULTED option and no other. Asserted per input
+    // element rather than as one literal string: the attributes are emitted across
+    // separate lines with `class` between `value` and `checked`, so adjacency proves
+    // nothing either way.
+    $inputs = [];
+    foreach (explode('<input', $radio) as $chunk) {
+        if (preg_match('/value="([^"]+)"/', $chunk, $m)) {
+            $inputs[$m[1]] = str_contains(explode('>', $chunk)[0], 'checked');
+        }
+    }
+
+    expect($inputs)->toBe(['cash' => false, 'upi' => true]);
 
     expect($group)
         ->toContain('name="days[]"')
