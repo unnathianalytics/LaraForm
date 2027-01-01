@@ -151,6 +151,16 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Minified bundle
+    |--------------------------------------------------------------------------
+    | Serve the minified laraform.min.js (roughly a third the size of the
+    | readable source). Set false to serve the unminified laraform.js instead,
+    | which is what you want when debugging the engine itself.
+    */
+    'minify' => true,
+
+    /*
+    |--------------------------------------------------------------------------
     | Asset URL
     |--------------------------------------------------------------------------
     | null serves the bundled files over the internal /laraform/{file} route.

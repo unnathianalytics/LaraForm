@@ -41,6 +41,18 @@ composer require unnathianalytics/laraform
 
 Optional publishes: `--tag=laraform-config`, `--tag=laraform-views`, `--tag=laraform-assets`.
 
+### Assets
+
+The minified bundle (`laraform.min.js`, ~24 KB vs ~79 KB of readable source) ships
+built and is what the package serves. Set `laraform.minify` to `false` to serve the
+unminified `laraform.js` instead — what you want when debugging the engine itself.
+`laraform.asset_url` points the tags at a CDN or published copy; otherwise the internal
+route serves them with a content-hash `?v=`, `immutable` caching and an ETag.
+
+Contributors: `laraform.min.js` is a committed artifact, so rebuild it after any edit
+to `resources/js/laraform.js` — `composer build-assets` (or `npm install && npm run
+build`). The test suite fails if the two drift apart.
+
 ## Fields
 
 | Field | Posts | Notes |

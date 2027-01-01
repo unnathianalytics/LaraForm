@@ -1,11 +1,5 @@
 {{-- Switch-styled checkbox: same '1'/'0' always-posted contract, role="switch" for AT. --}}
-@php
-    $bag = $errors ?? new \Illuminate\Support\ViewErrorBag;
-    $error = $bag->first($field->stateKey());
-    $id = $field->htmlId();
-    $describedBy = trim(($field->getHelp() !== null ? $id.'-help ' : '').($error ? $id.'-error' : ''));
-@endphp
-<div class="lf-field lf-field--check {{ $field->getWrapperClass() }} {{ config('laraform.classes.field') }}{{ $error ? ' lf-field--invalid' : '' }}" data-lf-field="toggle">
+<div class="lf-field lf-field--check {{ $field->getWrapperClass() }} {{ $classes['field'] ?? '' }}{{ $error ? ' lf-field--invalid' : '' }}" data-lf-field="toggle">
     <input type="hidden" name="{{ $field->name }}" value="0">
     <label class="lf-check-row" for="{{ $id }}">
         <input
@@ -13,19 +7,15 @@
             id="{{ $id }}"
             name="{{ $field->name }}"
             value="1"
-            class="lf-toggle {{ $field->getControlClass() }} {{ config('laraform.classes.control') }}"
+            class="lf-toggle {{ $field->getControlClass() }} {{ $classes['control'] ?? '' }}"
             role="switch"
             data-lf="toggle"
             @checked($field->isChecked())
-            @if ($field->isRequired()) required @endif
-            @if ($field->isDisabled()) disabled @endif
-            @if ($field->hasAutofocus()) autofocus @endif
-            @if ($error) aria-invalid="true" @endif
-            @if ($describedBy !== '') aria-describedby="{{ $describedBy }}" @endif
-            {!! $field->extraAttributes() !!}
+            {{-- placeholder/readonly are meaningless on a switch — suppressed. --}}
+            {!! $field->controlAttributes(['placeholder' => false, 'readonly' => false], $error, $describedBy) !!}
         >
         @if ($field->getLabel() !== null)
-            <span class="lf-label lf-label--inline {{ config('laraform.classes.label') }}">
+            <span class="lf-label lf-label--inline {{ $classes['label'] ?? '' }}">
                 {{ $field->getLabel() }}@if ($field->isRequired())<span class="lf-required" aria-hidden="true">*</span>@endif
             </span>
         @endif

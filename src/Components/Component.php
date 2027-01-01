@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace LaraForm\Components;
 
 use Illuminate\Contracts\Support\Htmlable;
-use Illuminate\Support\HtmlString;
+use LaraForm\Support\Concerns\RendersAttributes;
 
 /**
  * What: The abstract base for LaraForm's non-field building blocks — Panel today;
@@ -23,27 +23,13 @@ use Illuminate\Support\HtmlString;
  */
 abstract class Component implements Htmlable
 {
-    /** Free extra attributes rendered onto the component root. @var array<string, string|bool|int|float|null> */
-    protected array $attributes = [];
+    use RendersAttributes;
 
     /** Extra class appended to the component root — the per-instance styling hook. */
     protected string $class = '';
 
     /** The blade view (under the laraform:: namespace) this component renders through. */
     abstract public function viewName(): string;
-
-    /**
-     * Free extra attributes for the root element (data-*, aria-*, ...).
-     * Boolean true renders a bare attribute; false/null omits it.
-     *
-     * @param  array<string, string|bool|int|float|null>  $attributes
-     */
-    public function attributes(array $attributes): static
-    {
-        $this->attributes = array_merge($this->attributes, $attributes);
-
-        return $this;
-    }
 
     /** Extra class on the component root. */
     public function class(string $class): static
@@ -56,23 +42,6 @@ abstract class Component implements Htmlable
     public function getClass(): string
     {
         return $this->class;
-    }
-
-    /** The free extra attributes as a rendered, escaped HTML string. */
-    public function extraAttributes(): HtmlString
-    {
-        $html = '';
-
-        foreach ($this->attributes as $key => $value) {
-            if ($value === false || $value === null) {
-                continue;
-            }
-            $html .= $value === true
-                ? ' '.e($key)
-                : ' '.e($key).'="'.e((string) $value).'"';
-        }
-
-        return new HtmlString($html);
     }
 
     /** The data handed to the component's view. @return array<string, mixed> */

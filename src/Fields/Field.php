@@ -7,6 +7,9 @@ namespace LaraForm\Fields;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
+use Illuminate\Support\ViewErrorBag;
+use LaraForm\Panel;
+use LaraForm\Support\Concerns\RendersAttributes;
 
 /**
  * What: The abstract base for every form field. Owns the identity + presentation state shared
@@ -26,6 +29,8 @@ use Illuminate\Support\Str;
  */
 abstract class Field implements Htmlable
 {
+    use RendersAttributes;
+
     protected ?string $label = null;
 
     protected ?string $placeholder = null;
@@ -47,8 +52,10 @@ abstract class Field implements Htmlable
     /** Explicit element id, or null to derive one from the name. */
     protected ?string $id = null;
 
-    /** Free extra attributes rendered onto the control element. @var array<string, string|bool> */
-    protected array $attributes = [];
+    /** Memoized htmlId()/stateKey() — pure functions of $name, but called 3-4x per render. */
+    private ?string $resolvedHtmlId = null;
+
+    private ?string $resolvedStateKey = null;
 
     /** Extra class appended to the field WRAPPER (the per-field styling hook). */
     protected string $wrapperClass = '';
@@ -162,19 +169,7 @@ abstract class Field implements Htmlable
     public function id(string $id): static
     {
         $this->id = $id;
-
-        return $this;
-    }
-
-    /**
-     * Free extra attributes for the control element (data-*, min, step, ...).
-     * Boolean true renders a bare attribute; false/null omits it.
-     *
-     * @param  array<string, string|bool|int|float|null>  $attributes
-     */
-    public function attributes(array $attributes): static
-    {
-        $this->attributes = array_merge($this->attributes, $attributes);
+        $this->resolvedHtmlId = null; // the derived id is no longer authoritative
 
         return $this;
     }
@@ -215,7 +210,7 @@ abstract class Field implements Htmlable
      * the package render and drive the <dialog> — Form renders it inside the <form>, so
      * the panel's fields post with the request.
      */
-    public function opensPanel(string|\LaraForm\Panel|null $panel): static
+    public function opensPanel(string|Panel|null $panel): static
     {
         $this->opensPanel = $panel;
 
@@ -225,13 +220,13 @@ abstract class Field implements Htmlable
     /** The panel NAME this field opens (from either declaration shape), or null. */
     public function getOpensPanel(): ?string
     {
-        return $this->opensPanel instanceof \LaraForm\Panel ? $this->opensPanel->name : $this->opensPanel;
+        return $this->opensPanel instanceof Panel ? $this->opensPanel->name : $this->opensPanel;
     }
 
     /** The Panel OBJECT to auto-render (Form picks it up), or null when host-owned/none. */
-    public function getPanel(): ?\LaraForm\Panel
+    public function getPanel(): ?Panel
     {
-        return $this->opensPanel instanceof \LaraForm\Panel ? $this->opensPanel : null;
+        return $this->opensPanel instanceof Panel ? $this->opensPanel : null;
     }
 
     // ------------------------------------------------------------------ render-time accessors
@@ -281,10 +276,15 @@ abstract class Field implements Htmlable
         return $this->controlClass;
     }
 
-    /** The control element id: the explicit one, else derived from the name. */
+    /**
+     * The control element id: the explicit one, else derived from the name. Memoized —
+     * Str::slug() transliterates and runs regexes, and the views ask for the id from the
+     * field template plus both partials on every single render.
+     */
     public function htmlId(): string
     {
-        return $this->id ?? 'lf-'.Str::slug(str_replace(['[', ']'], ['-', ''], $this->name));
+        return $this->resolvedHtmlId
+            ??= $this->id ?? 'lf-'.Str::slug(str_replace(['[', ']'], ['-', ''], $this->name));
     }
 
     /**
@@ -293,7 +293,8 @@ abstract class Field implements Htmlable
      */
     public function stateKey(): string
     {
-        return rtrim(str_replace(['[', ']'], ['.', ''], $this->name), '.');
+        return $this->resolvedStateKey
+            ??= rtrim(str_replace(['[', ']'], ['.', ''], $this->name), '.');
     }
 
     /**
@@ -315,28 +316,94 @@ abstract class Field implements Htmlable
     }
 
     /**
-     * The free extra attributes as a rendered, escaped HTML string.
+     * The free extra attributes as a rendered, escaped HTML string, plus the panel
+     * handoff hook when the field declares one.
      * true → bare attribute, false/null → omitted.
      */
     public function extraAttributes(): HtmlString
     {
-        $html = '';
-
         $attributes = $this->attributes;
         if ($this->opensPanel !== null) {
             $attributes['data-lf-panel'] = $this->getOpensPanel();
         }
 
-        foreach ($attributes as $key => $value) {
-            if ($value === false || $value === null) {
-                continue;
-            }
-            $html .= $value === true
-                ? ' '.e($key)
-                : ' '.e($key).'="'.e((string) $value).'"';
+        return new HtmlString($this->renderAttributes($attributes));
+    }
+
+    /**
+     * The first validation error for this field, or null. Reads the view-shared error bag
+     * (absent outside a request with the session middleware — then there is no error).
+     */
+    public function errorMessage(): ?string
+    {
+        $bag = view()->shared('errors');
+
+        if (! $bag instanceof ViewErrorBag) {
+            return null;
         }
 
-        return new HtmlString($html);
+        return $bag->first($this->stateKey()) ?: null;
+    }
+
+    /**
+     * The state + a11y attributes every control view spelled out as the same ten Blade
+     * conditionals: placeholder, required/disabled/readonly/autofocus, aria-invalid,
+     * aria-describedby, and the free ->attributes(). Attribute ORDER matches what the
+     * hand-written blocks emitted.
+     *
+     * $error and $describedBy come from the render state the view already received, so
+     * nothing recomputes the error lookup per attribute.
+     *
+     * @param  array<string, string|bool|int|float|null>  $extra  type-specific attributes, rendered first
+     */
+    public function controlAttributes(array $extra = [], ?string $error = null, string $describedBy = ''): HtmlString
+    {
+        $attributes = $extra + [
+            'placeholder' => $this->placeholder,
+            'required' => $this->required,
+            'disabled' => $this->disabled,
+            'readonly' => $this->readonly,
+            'autofocus' => $this->autofocus,
+            'aria-invalid' => $error !== null ? 'true' : null,
+            'aria-describedby' => $describedBy !== '' ? $describedBy : null,
+        ];
+
+        return new HtmlString($this->renderAttributes($attributes).$this->renderAttributes($this->panelAttributes()));
+    }
+
+    /** The free ->attributes() plus the panel handoff hook. @return array<string, mixed> */
+    private function panelAttributes(): array
+    {
+        $attributes = $this->attributes;
+        if ($this->opensPanel !== null) {
+            $attributes['data-lf-panel'] = $this->getOpensPanel();
+        }
+
+        return $attributes;
+    }
+
+    /**
+     * Everything a field view and its partials need, computed ONCE per render: the error
+     * message, the element id, the aria-describedby wiring and the configured class hooks.
+     *
+     * Each view used to rebuild this inline — twelve copies of the same four lines — which
+     * also meant the error bag was queried and `laraform.classes` resolved several times
+     * per field. Blade @include inherits this data, so the partials read it for free.
+     *
+     * @return array<string, mixed>
+     */
+    protected function renderState(): array
+    {
+        $error = $this->errorMessage();
+        $id = $this->htmlId();
+
+        return [
+            'field' => $this,
+            'error' => $error,
+            'id' => $id,
+            'describedBy' => trim(($this->help !== null ? $id.'-help ' : '').($error !== null ? $id.'-error' : '')),
+            'classes' => (array) config('laraform.classes', []),
+        ];
     }
 
     /**
@@ -386,7 +453,7 @@ abstract class Field implements Htmlable
 
     public function toHtml(): string
     {
-        return view('laraform::fields.'.$this->viewName(), ['field' => $this] + $this->viewData())->render();
+        return view('laraform::fields.'.$this->viewName(), $this->renderState() + $this->viewData())->render();
     }
 
     public function __toString(): string

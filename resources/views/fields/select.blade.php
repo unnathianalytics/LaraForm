@@ -1,25 +1,15 @@
 {{-- A REAL native select the JS enhances (typeahead popup listbox) — it stays the posted
      control, so no-JS submission and server handling are untouched. --}}
-@php
-    $bag = $errors ?? new \Illuminate\Support\ViewErrorBag;
-    $error = $bag->first($field->stateKey());
-    $id = $field->htmlId();
-    $describedBy = trim(($field->getHelp() !== null ? $id.'-help ' : '').($error ? $id.'-error' : ''));
-    $selected = (string) $field->displayValue();
-@endphp
-<div class="lf-field {{ $field->getWrapperClass() }} {{ config('laraform.classes.field') }}{{ $error ? ' lf-field--invalid' : '' }}" data-lf-field="select">
+@php($selected = (string) $field->displayValue())
+<div class="lf-field {{ $field->getWrapperClass() }} {{ $classes['field'] ?? '' }}{{ $error ? ' lf-field--invalid' : '' }}" data-lf-field="select">
     @include('laraform::fields.partials.label')
     <select
         id="{{ $id }}"
         name="{{ $field->name }}"
-        class="lf-control lf-select {{ $field->getControlClass() }} {{ config('laraform.classes.control') }}"
+        class="lf-control lf-select {{ $field->getControlClass() }} {{ $classes['control'] ?? '' }}"
         data-lf="select"
-        @if ($field->isRequired()) required @endif
-        @if ($field->isDisabled()) disabled @endif
-        @if ($field->hasAutofocus()) autofocus @endif
-        @if ($error) aria-invalid="true" @endif
-        @if ($describedBy !== '') aria-describedby="{{ $describedBy }}" @endif
-        {!! $field->extraAttributes() !!}
+        {{-- placeholder/readonly are meaningless on a <select> — suppressed. --}}
+        {!! $field->controlAttributes(['placeholder' => false, 'readonly' => false], $error, $describedBy) !!}
     >
         @if ($field->getPlaceholder() !== null)
             <option value="">{{ $field->getPlaceholder() }}</option>

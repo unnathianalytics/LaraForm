@@ -52,7 +52,8 @@
     "scripts": {
         "test": "pest",
         "lint": "pint --parallel",
-        "types": "phpstan analyse"
+        "types": "phpstan analyse",
+        "build-assets": "npm install && npm run build"
     },
     "config": {
         "sort-packages": true,

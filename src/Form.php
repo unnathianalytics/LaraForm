@@ -6,6 +6,7 @@ namespace LaraForm;
 
 use Illuminate\Contracts\Support\Htmlable;
 use LaraForm\Fields\Field;
+use LaraForm\Support\Concerns\RendersAttributes;
 
 /**
  * What: The form wrapper — collects Field definitions and renders the <form> with CSRF,
@@ -23,6 +24,8 @@ use LaraForm\Fields\Field;
  */
 class Form implements Htmlable
 {
+    use RendersAttributes;
+
     /** @var list<Field> */
     protected array $fields = [];
 
@@ -40,8 +43,13 @@ class Form implements Htmlable
 
     protected ?string $id = null;
 
-    /** Free extra attributes for the <form> element. @var array<string, string|bool> */
-    protected array $attributes = [];
+    /**
+     * The Panel objects attached to this form's fields, resolved once — panels() is hit
+     * by both rules() (via allFields()) and the form view in the same render.
+     *
+     * @var list<Panel>|null
+     */
+    private ?array $resolvedPanels = null;
 
     public static function make(): static
     {
@@ -52,6 +60,7 @@ class Form implements Htmlable
     public function fields(array $fields): static
     {
         $this->fields = array_merge($this->fields, $fields);
+        $this->resolvedPanels = null; // new fields may carry new panels
 
         return $this;
     }
@@ -98,14 +107,6 @@ class Form implements Htmlable
     public function id(string $id): static
     {
         $this->id = $id;
-
-        return $this;
-    }
-
-    /** @param  array<string, string|bool|int|float|null>  $attributes */
-    public function attributes(array $attributes): static
-    {
-        $this->attributes = array_merge($this->attributes, $attributes);
 
         return $this;
     }
@@ -169,6 +170,10 @@ class Form implements Htmlable
      */
     public function panels(): array
     {
+        if ($this->resolvedPanels !== null) {
+            return $this->resolvedPanels;
+        }
+
         $panels = [];
 
         foreach ($this->fields as $field) {
@@ -178,7 +183,7 @@ class Form implements Htmlable
             }
         }
 
-        return array_values($panels);
+        return $this->resolvedPanels = array_values($panels);
     }
 
     /**
@@ -242,23 +247,6 @@ class Form implements Htmlable
         }
 
         return $all;
-    }
-
-    /** The free extra attributes as a rendered, escaped HTML string. */
-    public function extraAttributes(): \Illuminate\Support\HtmlString
-    {
-        $html = '';
-
-        foreach ($this->attributes as $key => $value) {
-            if ($value === false || $value === null) {
-                continue;
-            }
-            $html .= $value === true
-                ? ' '.e($key)
-                : ' '.e($key).'="'.e((string) $value).'"';
-        }
-
-        return new \Illuminate\Support\HtmlString($html);
     }
 
     public function toHtml(): string

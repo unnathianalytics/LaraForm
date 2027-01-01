@@ -29,7 +29,29 @@ class Assets
 
     public static function scriptTag(): string
     {
-        return '<script src="'.self::url('laraform.js').'" defer></script>';
+        return '<script src="'.self::url(self::scriptFile()).'" defer></script>';
+    }
+
+    /**
+     * The JS filename to serve: the minified build by default, the readable source when
+     * config('laraform.minify') is off or the built artifact is missing (a source
+     * checkout that has not run `npm run build`).
+     */
+    public static function scriptFile(): string
+    {
+        if (config('laraform.minify', true) === false) {
+            return 'laraform.js';
+        }
+
+        return is_file(self::path('laraform.min.js')) ? 'laraform.min.js' : 'laraform.js';
+    }
+
+    /** The absolute path of a bundled asset file. */
+    public static function path(string $file): string
+    {
+        $dir = str_ends_with($file, '.js') ? 'js' : 'css';
+
+        return dirname(__DIR__, 2).'/resources/'.$dir.'/'.$file;
     }
 
     public static function styleTag(): string
@@ -63,7 +85,7 @@ class Assets
             return self::$version;
         }
 
-        $path = dirname(__DIR__, 2).'/resources/js/laraform.js';
+        $path = self::path('laraform.js');
         $hash = is_file($path) ? md5_file($path) : false;
 
         return self::$version = $hash === false ? 'dev' : substr($hash, 0, 12);
@@ -76,6 +98,13 @@ class Assets
     public static function shouldInject(Response $response): bool
     {
         if (! config('laraform.inject_assets', true)) {
+            return false;
+        }
+
+        // Cheap gate first: this listener sees EVERY response, and scanning the body of a
+        // JSON payload or a file download for markers is pure waste.
+        $type = $response->headers->get('Content-Type', '');
+        if ($type !== '' && ! str_contains($type, 'text/html')) {
             return false;
         }
 
@@ -100,13 +129,15 @@ class Assets
 
         $tags = self::styleTag().self::scriptTag();
 
-        $injected = preg_replace('/<\/head>/i', $tags.'</head>', $content, 1, $count);
-        if ($count === 0) {
-            $injected = preg_replace('/<\/body>/i', $tags.'</body>', $content, 1, $count);
+        // stripos + substr_replace rather than preg_replace: no pattern compilation and no
+        // regex pass over the whole document, on a path that runs for every HTML response.
+        $at = stripos($content, '</head>');
+        if ($at === false) {
+            $at = stripos($content, '</body>');
         }
 
-        if ($count > 0 && is_string($injected)) {
-            $response->setContent($injected);
+        if ($at !== false) {
+            $response->setContent(substr_replace($content, $tags, $at, 0));
             // The length changed; a stale Content-Length would truncate the page.
             $response->headers->remove('Content-Length');
         }

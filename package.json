@@ -1,0 +1,12 @@
+{
+    "name": "laraform",
+    "private": true,
+    "type": "module",
+    "description": "Maintainer-side build for the shipped laraform.min.js. Consumers need none of this — the package installs with composer require alone.",
+    "scripts": {
+        "build": "node build/minify.mjs"
+    },
+    "devDependencies": {
+        "terser": "^5.51.0"
+    }
+}

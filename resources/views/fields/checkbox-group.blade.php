@@ -1,20 +1,14 @@
 {{-- Checkbox group: fieldset/legend, posts name[] — a plain array server-side. --}}
-@php
-    $bag = $errors ?? new \Illuminate\Support\ViewErrorBag;
-    $error = $bag->first($field->stateKey());
-    $id = $field->htmlId();
-    $describedBy = trim(($field->getHelp() !== null ? $id.'-help ' : '').($error ? $id.'-error' : ''));
-    $selected = $field->selectedValues();
-@endphp
+@php($selected = $field->selectedValues())
 <fieldset
-    class="lf-field lf-fieldset {{ $field->getWrapperClass() }} {{ config('laraform.classes.field') }}{{ $error ? ' lf-field--invalid' : '' }}"
+    class="lf-field lf-fieldset {{ $field->getWrapperClass() }} {{ $classes['field'] ?? '' }}{{ $error ? ' lf-field--invalid' : '' }}"
     data-lf-field="checkbox-group"
     data-lf="group"
     @if ($field->isRequired()) data-lf-required @endif
     @if ($describedBy !== '') aria-describedby="{{ $describedBy }}" @endif
 >
     @if ($field->getLabel() !== null)
-        <legend class="lf-label {{ config('laraform.classes.label') }}">
+        <legend class="lf-label {{ $classes['label'] ?? '' }}">
             {{ $field->getLabel() }}@if ($field->isRequired())<span class="lf-required" aria-hidden="true">*</span>@endif
         </legend>
     @endif
@@ -26,7 +20,7 @@
                     id="{{ $id }}-{{ $index }}"
                     name="{{ $field->name }}[]"
                     value="{{ $option['value'] }}"
-                    class="lf-checkbox {{ $field->getControlClass() }} {{ config('laraform.classes.control') }}"
+                    class="lf-checkbox {{ $field->getControlClass() }} {{ $classes['control'] ?? '' }}"
                     @checked(in_array($option['value'], $selected, true))
                     @if ($field->isDisabled()) disabled @endif
                     @if ($error) aria-invalid="true" @endif

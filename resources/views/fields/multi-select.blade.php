@@ -1,13 +1,7 @@
 {{-- A REAL native <select multiple> (name[]) the JS enhances into chips + filterable
      listbox; the native element stays the posted control. --}}
-@php
-    $bag = $errors ?? new \Illuminate\Support\ViewErrorBag;
-    $error = $bag->first($field->stateKey());
-    $id = $field->htmlId();
-    $describedBy = trim(($field->getHelp() !== null ? $id.'-help ' : '').($error ? $id.'-error' : ''));
-    $selected = $field->selectedValues();
-@endphp
-<div class="lf-field {{ $field->getWrapperClass() }} {{ config('laraform.classes.field') }}{{ $error ? ' lf-field--invalid' : '' }}" data-lf-field="multi-select">
+@php($selected = $field->selectedValues())
+<div class="lf-field {{ $field->getWrapperClass() }} {{ $classes['field'] ?? '' }}{{ $error ? ' lf-field--invalid' : '' }}" data-lf-field="multi-select">
     @include('laraform::fields.partials.label')
     <div
         class="lf-multi"
@@ -19,14 +13,10 @@
             id="{{ $id }}"
             name="{{ $field->name }}[]"
             multiple
-            class="lf-control lf-select {{ $field->getControlClass() }} {{ config('laraform.classes.control') }}"
+            class="lf-control lf-select {{ $field->getControlClass() }} {{ $classes['control'] ?? '' }}"
             data-lf-ref="select"
-            @if ($field->isRequired()) required @endif
-            @if ($field->isDisabled()) disabled @endif
-            @if ($field->hasAutofocus()) autofocus @endif
-            @if ($error) aria-invalid="true" @endif
-            @if ($describedBy !== '') aria-describedby="{{ $describedBy }}" @endif
-            {!! $field->extraAttributes() !!}
+            {{-- placeholder/readonly are meaningless on a <select> — suppressed. --}}
+            {!! $field->controlAttributes(['placeholder' => false, 'readonly' => false], $error, $describedBy) !!}
         >
             @foreach ($field->getOptions() as $option)
                 <option value="{{ $option['value'] }}" @selected(in_array($option['value'], $selected, true))>{{ $option['label'] }}</option>

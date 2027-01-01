@@ -124,6 +124,68 @@
         }
     }
 
+    /**
+     * Outside-click dismissal, shared. Every popup widget (combobox, multi select) used to
+     * attach its OWN document mousedown listener, so a 20-combobox form installed 20
+     * document-wide handlers. Widgets now register their root + close callback here and one
+     * listener serves them all — attached on the first registration, removed on the last.
+     */
+    const dismissables = new Map();
+
+    function onDocumentMousedown(event) {
+        dismissables.forEach((close, root) => {
+            if (!root.contains(event.target)) {
+                close();
+            }
+        });
+    }
+
+    function registerDismiss(root, close) {
+        if (dismissables.size === 0) {
+            document.addEventListener('mousedown', onDocumentMousedown);
+        }
+        dismissables.set(root, close);
+    }
+
+    function unregisterDismiss(root) {
+        dismissables.delete(root);
+        if (dismissables.size === 0) {
+            document.removeEventListener('mousedown', onDocumentMousedown);
+        }
+    }
+
+    /**
+     * Panel-host event routing, shared. Each <dialog> host used to bind `lf:panel` and
+     * `lgrid:panel` on the document itself (two listeners per panel); they now register
+     * here and two listeners dispatch to every host. Hosts keep their own name filter, so
+     * duplicate names behave exactly as before.
+     */
+    const panelHosts = new Set();
+
+    function onAnyLfPanel(event) {
+        panelHosts.forEach((host) => host.onLfPanel(event));
+    }
+
+    function onAnyGridPanel(event) {
+        panelHosts.forEach((host) => host.onGridPanel(event));
+    }
+
+    function registerPanelHost(host) {
+        if (panelHosts.size === 0) {
+            document.addEventListener('lf:panel', onAnyLfPanel);
+            document.addEventListener('lgrid:panel', onAnyGridPanel);
+        }
+        panelHosts.add(host);
+    }
+
+    function unregisterPanelHost(host) {
+        panelHosts.delete(host);
+        if (panelHosts.size === 0) {
+            document.removeEventListener('lf:panel', onAnyLfPanel);
+            document.removeEventListener('lgrid:panel', onAnyGridPanel);
+        }
+    }
+
     // =====================================================================================
     // Shared date module — a port of laragrid resources/js/shared/date.js, extended with
     // pattern-token ORDER: the display pattern ('d-m-Y', 'm/d/Y', 'Y-m-d') decides how
@@ -1132,8 +1194,8 @@
             }
         };
 
-        document.addEventListener('lf:panel', onLfPanel);
-        document.addEventListener('lgrid:panel', onGridPanel);
+        const hostEntry = { onLfPanel, onGridPanel };
+        registerPanelHost(hostEntry);
         dialog.addEventListener('close', onClose);
         dialog.addEventListener('click', onClick);
 
@@ -1152,8 +1214,7 @@
 
         return {
             destroy() {
-                document.removeEventListener('lf:panel', onLfPanel);
-                document.removeEventListener('lgrid:panel', onGridPanel);
+                unregisterPanelHost(hostEntry);
                 dialog.removeEventListener('close', onClose);
                 dialog.removeEventListener('click', onClick);
             },
@@ -1181,11 +1242,22 @@
         const minChars = Number(root.dataset.lfMinChars) || 0;
         const noResults = root.dataset.lfNoResults || 'No results found';
 
+        /**
+         * Stamp an option with its lowercased label ONCE. Filtering and blur-resolve both
+         * match case-insensitively on every keystroke; without this the same label is
+         * lowercased again for every option on every key.
+         */
+        const prep = (option) => {
+            option.lc = String(option.label).toLowerCase();
+            return option;
+        };
+
         const embeddedScript = root.querySelector('script[data-lf-options]');
         let embedded = [];
         if (embeddedScript) {
             try {
-                embedded = JSON.parse(embeddedScript.textContent || '[]');
+                const parsed = JSON.parse(embeddedScript.textContent || '[]');
+                embedded = Array.isArray(parsed) ? parsed.map(prep) : [];
             } catch (e) {
                 embedded = [];
             }
@@ -1193,6 +1265,8 @@
 
         let shown = [];          // options currently rendered
         let known = embedded.slice(); // every option seen (blur-resolve lookup)
+        // Values present in `known` — membership test for remember() without a scan.
+        const knownValues = new Set(known.map((option) => String(option.value)));
         let active = -1;
         let open = false;
         let dirty = false;
@@ -1210,6 +1284,8 @@
                 listbox.appendChild(empty);
             }
 
+            // Build off-document: one reflow for the whole list instead of one per option.
+            const fragment = document.createDocumentFragment();
             list.forEach((option, index) => {
                 const item = el('li', 'lf-option');
                 item.id = optionId(index);
@@ -1218,27 +1294,50 @@
                 if (String(option.value) === hidden.value && hidden.value !== '') {
                     item.setAttribute('aria-selected', 'true');
                 }
-                // mousedown would blur the input — keep focus, select on click.
-                item.addEventListener('mousedown', (event) => event.preventDefault());
-                item.addEventListener('click', () => {
-                    select(option);
-                    input.focus();
-                });
-                listbox.appendChild(item);
+                fragment.appendChild(item);
             });
+            listbox.appendChild(fragment);
 
             setActive(list.length > 0 ? 0 : -1);
         }
 
+        // Option pointer handling is delegated to the listbox — two listeners for the
+        // widget's lifetime rather than two per option on every re-render.
+        const onListMousedown = (event) => {
+            // mousedown would blur the input — keep focus, select on click.
+            if (event.target.closest('.lf-option')) {
+                event.preventDefault();
+            }
+        };
+
+        const onListClick = (event) => {
+            const item = event.target.closest('.lf-option');
+            if (!item || !listbox.contains(item)) {
+                return;
+            }
+            const option = shown[Array.prototype.indexOf.call(listbox.children, item)];
+            if (option) {
+                select(option);
+                input.focus();
+            }
+        };
+
+        listbox.addEventListener('mousedown', onListMousedown);
+        listbox.addEventListener('click', onListClick);
+
         function setActive(index) {
+            // Touch only the two nodes whose state changes — arrow keys used to re-toggle
+            // the class on every option in the list for each keypress.
+            const previous = listbox.children[active];
+            if (previous) {
+                previous.classList.remove('lf-option--active');
+            }
             active = index;
-            Array.from(listbox.children).forEach((child, i) => {
-                child.classList.toggle('lf-option--active', i === index);
-            });
-            if (index >= 0) {
+            const node = index >= 0 ? listbox.children[index] : null;
+            if (node) {
+                node.classList.add('lf-option--active');
                 input.setAttribute('aria-activedescendant', optionId(index));
-                const node = listbox.children[index];
-                if (node && typeof node.scrollIntoView === 'function') {
+                if (typeof node.scrollIntoView === 'function') {
                     node.scrollIntoView({ block: 'nearest' });
                 }
             } else {
@@ -1267,7 +1366,9 @@
 
         function remember(list) {
             list.forEach((option) => {
-                if (!known.some((k) => String(k.value) === String(option.value))) {
+                const value = String(option.value);
+                if (!knownValues.has(value)) {
+                    knownValues.add(value);
                     known.push(option);
                 }
             });
@@ -1295,8 +1396,10 @@
             }
         }
 
-        const filterEmbedded = (query) =>
-            embedded.filter((option) => option.label.toLowerCase().includes(query.toLowerCase()));
+        const filterEmbedded = (query) => {
+            const needle = query.toLowerCase();
+            return embedded.filter((option) => option.lc.includes(needle));
+        };
 
         const fetchRemote = debounce((query) => {
             const current = ++seq;
@@ -1316,7 +1419,7 @@
                     if (current !== seq) {
                         return; // A newer query is in flight — drop this stale response.
                     }
-                    const options = Array.isArray(list) ? list : [];
+                    const options = Array.isArray(list) ? list.map(prep) : [];
                     remember(options);
                     render(options);
                     openList();
@@ -1355,14 +1458,15 @@
                 return true;
             }
 
-            const exact = known.find((option) => option.label.toLowerCase() === text.toLowerCase());
+            const needle = text.toLowerCase();
+            const exact = known.find((option) => option.lc === needle);
             if (exact) {
                 select(exact);
                 return true;
             }
 
             const candidates = url || via
-                ? shown.filter((option) => option.label.toLowerCase().includes(text.toLowerCase()))
+                ? shown.filter((option) => option.lc.includes(needle))
                 : filterEmbedded(text);
             if (candidates.length === 1) {
                 select(candidates[0]);
@@ -1443,18 +1547,12 @@
             showFor(dirty ? input.value.trim() : '', !dirty);
         };
 
-        const onDocMousedown = (event) => {
-            if (!root.contains(event.target)) {
-                closeList();
-            }
-        };
-
         input.addEventListener('input', onInput);
         input.addEventListener('keydown', onKeydown);
         input.addEventListener('lf:commit', onCommit);
         input.addEventListener('blur', onBlur);
         input.addEventListener('focus', onFocus);
-        document.addEventListener('mousedown', onDocMousedown);
+        registerDismiss(root, closeList);
 
         return {
             /** Server→client repaint seam: set value (+ label for options not yet seen). */
@@ -1467,7 +1565,8 @@
                     const knownOption = known.find((option) => String(option.value) === canonical);
                     input.value = label != null ? String(label) : (knownOption ? knownOption.label : canonical);
                     if (label != null && !knownOption) {
-                        known.push({ value: canonical, label: String(label) });
+                        known.push(prep({ value: canonical, label: String(label) }));
+                        knownValues.add(canonical);
                     }
                 }
                 dirty = false;
@@ -1480,7 +1579,9 @@
                 input.removeEventListener('lf:commit', onCommit);
                 input.removeEventListener('blur', onBlur);
                 input.removeEventListener('focus', onFocus);
-                document.removeEventListener('mousedown', onDocMousedown);
+                listbox.removeEventListener('mousedown', onListMousedown);
+                listbox.removeEventListener('click', onListClick);
+                unregisterDismiss(root);
             },
         };
     }
@@ -1501,11 +1602,13 @@
         const max = Number(root.dataset.lfMax) || null;
         const noResults = root.dataset.lfNoResults || 'No results found';
 
-        const options = Array.from(native.options).map((node) => ({
-            value: node.value,
-            label: node.textContent || node.value,
-            el: node,
-        }));
+        const options = Array.from(native.options).map((node) => {
+            const label = node.textContent || node.value;
+
+            // `lc` is the lowercased label, stamped once: the filter runs on every
+            // keystroke and would otherwise re-lowercase every label each time.
+            return { value: node.value, label, lc: label.toLowerCase(), el: node };
+        });
 
         // Hide the native control (it keeps posting); build the visible UI.
         native.classList.add('lf-hidden-native');
@@ -1553,6 +1656,9 @@
 
         function renderChips() {
             chips.textContent = '';
+
+            // One fragment, and no per-chip listeners — the chip strip delegates below.
+            const fragment = document.createDocumentFragment();
             selected().forEach((option) => {
                 const chip = el('span', 'lf-chip');
                 const text = el('span', 'lf-chip-label');
@@ -1561,17 +1667,35 @@
                 remove.type = 'button';
                 remove.tabIndex = -1;
                 remove.setAttribute('aria-label', 'Remove ' + option.label);
+                remove.dataset.lfValue = option.value;
                 remove.textContent = '×';
-                remove.addEventListener('mousedown', (event) => event.preventDefault());
-                remove.addEventListener('click', () => {
-                    toggle(option);
-                    input.focus();
-                });
                 chip.appendChild(text);
                 chip.appendChild(remove);
-                chips.appendChild(chip);
+                fragment.appendChild(chip);
             });
+            chips.appendChild(fragment);
         }
+
+        const onChipsMousedown = (event) => {
+            if (event.target.closest('.lf-chip-x')) {
+                event.preventDefault(); // keep focus in the input
+            }
+        };
+
+        const onChipsClick = (event) => {
+            const button = event.target.closest('.lf-chip-x');
+            if (!button) {
+                return;
+            }
+            const option = options.find((candidate) => candidate.value === button.dataset.lfValue);
+            if (option) {
+                toggle(option);
+                input.focus();
+            }
+        };
+
+        chips.addEventListener('mousedown', onChipsMousedown);
+        chips.addEventListener('click', onChipsClick);
 
         function render(list) {
             shown = list;
@@ -1583,32 +1707,57 @@
                 listbox.appendChild(empty);
             }
 
+            // Build off-document: one reflow for the whole list instead of one per option.
+            const fragment = document.createDocumentFragment();
             list.forEach((option, index) => {
                 const item = el('li', 'lf-option lf-option--check');
                 item.id = optionId(index);
                 item.setAttribute('role', 'option');
                 item.setAttribute('aria-selected', option.el.selected ? 'true' : 'false');
                 item.textContent = option.label;
-                item.addEventListener('mousedown', (event) => event.preventDefault());
-                item.addEventListener('click', () => {
-                    toggle(option);
-                    input.focus();
-                });
-                listbox.appendChild(item);
+                fragment.appendChild(item);
             });
+            listbox.appendChild(fragment);
 
             setActive(list.length > 0 ? 0 : -1);
         }
 
+        // Delegated to the listbox: two listeners for the widget's lifetime rather than
+        // two per option rebuilt on every keystroke.
+        const onListMousedown = (event) => {
+            if (event.target.closest('.lf-option')) {
+                event.preventDefault(); // keep focus in the input
+            }
+        };
+
+        const onListClick = (event) => {
+            const item = event.target.closest('.lf-option');
+            if (!item || !listbox.contains(item)) {
+                return;
+            }
+            const option = shown[Array.prototype.indexOf.call(listbox.children, item)];
+            if (option) {
+                toggle(option);
+                input.focus();
+            }
+        };
+
+        listbox.addEventListener('mousedown', onListMousedown);
+        listbox.addEventListener('click', onListClick);
+
         function setActive(index) {
+            // Touch only the two nodes whose state changes — arrow keys used to re-toggle
+            // the class on every option in the list for each keypress.
+            const previous = listbox.children[active];
+            if (previous) {
+                previous.classList.remove('lf-option--active');
+            }
             active = index;
-            Array.from(listbox.children).forEach((child, i) => {
-                child.classList.toggle('lf-option--active', i === index);
-            });
-            if (index >= 0) {
+            const node = index >= 0 ? listbox.children[index] : null;
+            if (node) {
+                node.classList.add('lf-option--active');
                 input.setAttribute('aria-activedescendant', optionId(index));
-                const node = listbox.children[index];
-                if (node && typeof node.scrollIntoView === 'function') {
+                if (typeof node.scrollIntoView === 'function') {
                     node.scrollIntoView({ block: 'nearest' });
                 }
             } else {
@@ -1649,10 +1798,14 @@
             setActive(Math.min(activeBefore, Math.max(0, shown.length - 1)));
         }
 
-        const filter = (query) =>
-            query === ''
-                ? options
-                : options.filter((option) => option.label.toLowerCase().includes(query.toLowerCase()));
+        const filter = (query) => {
+            if (query === '') {
+                return options;
+            }
+            const needle = query.toLowerCase();
+
+            return options.filter((option) => option.lc.includes(needle));
+        };
 
         const onInput = () => {
             render(filter(input.value.trim()));
@@ -1708,12 +1861,6 @@
             closeList();
         };
 
-        const onDocMousedown = (event) => {
-            if (!root.contains(event.target)) {
-                closeList();
-            }
-        };
-
         const onBoxMousedown = (event) => {
             if (event.target === box || event.target === chips) {
                 event.preventDefault();
@@ -1726,7 +1873,7 @@
         input.addEventListener('keydown', onKeydown);
         input.addEventListener('blur', onBlur);
         box.addEventListener('mousedown', onBoxMousedown);
-        document.addEventListener('mousedown', onDocMousedown);
+        registerDismiss(root, closeList);
 
         renderChips();
 
@@ -1750,7 +1897,11 @@
                 input.removeEventListener('keydown', onKeydown);
                 input.removeEventListener('blur', onBlur);
                 box.removeEventListener('mousedown', onBoxMousedown);
-                document.removeEventListener('mousedown', onDocMousedown);
+                chips.removeEventListener('mousedown', onChipsMousedown);
+                chips.removeEventListener('click', onChipsClick);
+                listbox.removeEventListener('mousedown', onListMousedown);
+                listbox.removeEventListener('click', onListClick);
+                unregisterDismiss(root);
                 box.remove();
                 listbox.remove();
                 native.classList.remove('lf-hidden-native');
@@ -1812,16 +1963,28 @@
         });
     }
 
+    /**
+     * Tear down every widget inside a removed subtree. Looks the candidates up from the
+     * subtree itself rather than scanning the whole instance Map — a Livewire morph that
+     * drops k nodes on a page with n live widgets costs O(k), not O(k·n).
+     */
     function destroyIn(node) {
-        if (!(node instanceof Element)) {
+        if (!(node instanceof Element) || instances.size === 0) {
             return;
         }
-        instances.forEach((instance, element) => {
-            if (node === element || node.contains(element)) {
+
+        const destroy = (element) => {
+            const instance = instances.get(element);
+            if (instance) {
                 instance.destroy();
                 instances.delete(element);
             }
-        });
+        };
+
+        if (node.matches('[data-lf]')) {
+            destroy(node);
+        }
+        node.querySelectorAll('[data-lf]').forEach(destroy);
     }
 
     let observer = null;
@@ -1832,7 +1995,9 @@
         observer = new MutationObserver((mutations) => {
             mutations.forEach((mutation) => {
                 mutation.addedNodes.forEach((node) => {
-                    if (node instanceof Element) {
+                    // A node added and then dropped again within the same batch (morph
+                    // churn) never needs wiring.
+                    if (node instanceof Element && node.isConnected) {
                         initIn(node);
                     }
                 });
@@ -1871,7 +2036,7 @@
 
     // Public API — merged, never replaced, so pre-seeded consumer state survives.
     window.LaraForm = Object.assign(window.LaraForm || {}, {
-        version: '0.4.0',
+        version: '0.6.0',
         init: initIn,
         parseDate: parseFreeform,
         formatNumber: (value, scale, style) => groupNumber(parseFixed(value, scale), style || 'plain'),
@@ -1908,5 +2073,5 @@
     } else {
         boot();
     }
-    // LaraForm v0.4.0 — end of bundle.
+    // LaraForm v0.6.0 — end of bundle.
 })();

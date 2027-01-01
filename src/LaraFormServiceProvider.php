@@ -83,6 +83,7 @@ class LaraFormServiceProvider extends ServiceProvider
 
         $this->publishes([
             __DIR__.'/../resources/js/laraform.js' => public_path('vendor/laraform/laraform.js'),
+            __DIR__.'/../resources/js/laraform.min.js' => public_path('vendor/laraform/laraform.min.js'),
             __DIR__.'/../resources/css/laraform.css' => public_path('vendor/laraform/laraform.css'),
             __DIR__.'/../resources/css/laraform-headless.css' => public_path('vendor/laraform/laraform-headless.css'),
         ], 'laraform-assets');
